@@ -1426,7 +1426,7 @@ final class SettledEditDetectionTests: XCTestCase {
                 index += 1
                 time += 1
                 onFrame?(index, service)
-            }, makeCommitObserver: { _ in XCTFail("Settled detection must not install a Return/commit observer"); return TestTargetAppCorrectionCommitObserver() },
+            }, makeCommitObserver: { _ in TestTargetAppCorrectionCommitObserver() },
             defaults: defaults, persistLatestAttempt: false, observeSettledEdits: true, settleSeconds: 3, now: { time })
         var post = before
         post.replaceSubrange(try XCTUnwrap(Range(selection, in: before)), with: inserted)
@@ -1477,11 +1477,16 @@ final class SettledEditDetectionTests: XCTestCase {
     }
 
     func testSentenceRewriteAndNumberEditAreDetectedButNeverSavedAsRules() async throws {
-        for text in ["Please arrange another meeting.", "Meet Rohan on 15 October.", ""] {
+        for text in ["Please arrange another meeting.", "Meet Rohan on 15 October."] {
             try await runFrames(frames: Array(repeating: Frame(text: text), count: 5)) { service, dictionary, _ in
                 XCTAssertEqual(service.detectedEdits.count, 1)
                 XCTAssertEqual(dictionary.correctionsCount, 0)
             }
+        }
+        // Emptying the whole field without a send key discards the take; it is not an edit.
+        try await runFrames(frames: Array(repeating: Frame(text: ""), count: 5)) { service, dictionary, _ in
+            XCTAssertTrue(service.detectedEdits.isEmpty)
+            XCTAssertEqual(dictionary.correctionsCount, 0)
         }
     }
 

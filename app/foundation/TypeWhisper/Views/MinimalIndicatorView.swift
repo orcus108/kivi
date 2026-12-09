@@ -26,7 +26,6 @@ struct MinimalIndicatorView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var dotPulse = false
     @State private var revealScale: CGFloat = 1
-    @State private var preparationMessageDelayElapsed = false
 
     private let sizing: IndicatorSizing = .minimal
     private let idleWidth: CGFloat = 42
@@ -46,14 +45,7 @@ struct MinimalIndicatorView: View {
         countdownModel.presentation
     }
 
-    private var showsPreparationMessage: Bool {
-        presentation.isPreparingMicrophone && preparationMessageDelayElapsed
-    }
-
     private var recordingWidth: CGFloat {
-        if showsPreparationMessage {
-            return 220
-        }
         switch viewModel.notchIndicatorRightContent {
         case .none:
             return idleWidth
@@ -161,18 +153,6 @@ struct MinimalIndicatorView: View {
                 } else {
                     dotPulse = false
                 }
-            }
-            .task(id: presentation.isPreparingMicrophone) {
-                preparationMessageDelayElapsed = false
-                guard presentation.isPreparingMicrophone else { return }
-                // Delay only the expanded label; microphone startup is independent.
-                do {
-                    try await Task.sleep(for: .milliseconds(500))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, presentation.isPreparingMicrophone else { return }
-                preparationMessageDelayElapsed = true
             }
             .accessibilityElement(
                 children: countdownPresentation != nil
@@ -296,7 +276,8 @@ struct MinimalIndicatorView: View {
     private var compactStatus: some View {
         switch presentation.state {
         case .recording:
-            HStack(spacing: showsPreparationMessage || viewModel.notchIndicatorRightContent != .none ? 8 : 0) {
+            // Vedant asked never to show a "Preparing microphone" message; the waveform stays flat until audio arrives.
+            HStack(spacing: viewModel.notchIndicatorRightContent != .none ? 8 : 0) {
                 IndicatorLeftStatus(
                     presentation: presentation,
                     sizing: sizing,
@@ -304,9 +285,7 @@ struct MinimalIndicatorView: View {
                     hasActionFeedback: false
                 )
 
-                if showsPreparationMessage {
-                    IndicatorPreparingLabel(presentation: presentation, sizing: sizing)
-                } else if viewModel.notchIndicatorRightContent != .none {
+                if viewModel.notchIndicatorRightContent != .none {
                     IndicatorRecordingContent(
                         presentation: presentation,
                         content: viewModel.notchIndicatorRightContent,

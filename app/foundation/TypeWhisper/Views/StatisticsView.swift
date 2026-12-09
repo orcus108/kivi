@@ -11,6 +11,12 @@ struct StatisticsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        statisticsBody
+            .onAppear { viewModel.beginObserving() }
+            .onDisappear { viewModel.endObserving() }
+    }
+
+    private var statisticsBody: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsPageHeader(String(localized: "Statistics")) {
                 timePeriodPicker

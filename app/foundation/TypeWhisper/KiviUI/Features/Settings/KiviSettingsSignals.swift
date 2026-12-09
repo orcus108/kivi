@@ -10,6 +10,8 @@ import Combine
         let devices = ServiceContainer.shared.audioDeviceService
         let preview = IndicatorPreviewSession.shared
         let signals: [AnyPublisher<Void, Never>] = [
+            ServiceContainer.shared.hotkeyService.$dictationHotkeysPaused.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            vm.$lastTranscribedText.map { _ in () }.eraseToAnyPublisher(),
             vm.$cancellationBehavior.map { _ in () }.eraseToAnyPublisher(),
             vm.$indicatorStyle.map { _ in () }.eraseToAnyPublisher(),
             vm.$indicatorTheme.map { _ in () }.eraseToAnyPublisher(),

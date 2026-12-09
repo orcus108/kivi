@@ -26,7 +26,7 @@ struct InsightsPage: View {
     var body: some View {
         ScrollView {
             PageContent {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: KiviSpace.s32) {
                     HStack {
                         PageTitle(title: "insights")
                         Spacer()
@@ -58,19 +58,19 @@ struct InsightsPage: View {
                         status(title: "Couldn’t load insights", message: error)
                         Button("try again") { store.reload() }.buttonStyle(KiviButton(primary: true))
                     } else if store.loading && store.days.isEmpty {
-                        Text("Loading insights…").font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted).padding(.vertical, 40)
+                        Text("Loading insights…").font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.vertical, KiviSpace.s40)
                     } else {
-                        totals
+                        totals.kiviReveal(1)
                         if report.count > 0 {
                             ViewThatFits(in: .horizontal) {
-                                HStack(alignment: .top, spacing: 18) {
+                                HStack(alignment: .top, spacing: KiviSpace.s20) {
                                     activity.frame(minWidth: 330, maxWidth: .infinity)
                                     destinations.frame(minWidth: 280, maxWidth: .infinity)
                                 }.fixedSize(horizontal: false, vertical: true)
-                                VStack(spacing: 18) { activity; destinations }
-                            }
+                                VStack(spacing: KiviSpace.s20) { activity; destinations }
+                            }.kiviReveal(2)
                         } else {
-                            emptyState
+                            emptyState.kiviReveal(2)
                         }
                     }
                 }
@@ -134,9 +134,9 @@ struct InsightsPage: View {
     }
 
     private var totals: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        VStack(alignment: .leading, spacing: KiviSpace.s24) {
             if KiviTheme.usesIllustratedSummaries {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: KiviSpace.s16) {
                     KiviSummaryBanner(subject: "all-time", value: counted(report.words), caption: "words since you started",
                                       bannerAspectRatio: 3.8, artworkPlacement: .insights)
                     if showsWritingComparison, let comparison = conversationalWordScale {
@@ -148,7 +148,7 @@ struct InsightsPage: View {
                     }
                 }
             } else {
-            HStack(alignment: .center, spacing: 32) {
+            HStack(alignment: .center, spacing: KiviSpace.s32) {
                 metric(counted(report.words), "total words", finalValue: report.words.formatted(), prominent: true)
                 if showsWritingComparison, let description = report.wordScaleDescription {
                     wordScale
@@ -168,7 +168,7 @@ struct InsightsPage: View {
                 metricDivider
                 metric(counted(report.activeDays), "active days", finalValue: report.activeDays.formatted())
             }
-        }.padding(.top, 4).padding(.bottom, 4)
+        }.padding(.top, KiviSpace.s4).padding(.bottom, KiviSpace.s4)
     }
     private var conversationalWordScale: String? {
         guard report.words > 0 else { return nil }
@@ -184,18 +184,18 @@ struct InsightsPage: View {
         let books = report.words / KiviInsightReport.wordsPerShortBook
         let pages = Int((Double(report.words) / Double(KiviInsightReport.wordsPerPage)).rounded())
         let lessThanPage = report.words < KiviInsightReport.wordsPerPage
-        return VStack(alignment: .trailing, spacing: 5) {
+        return VStack(alignment: .trailing, spacing: KiviSpace.s6) {
             Text(books > 0 ? "Enough words for" : lessThanPage ? "Less than" : "That’s about")
-                .font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted)
+                .font(KiviType.body).foregroundStyle(KiviTheme.muted)
             Text(books > 0 ? "\(books.formatted()) \(books == 1 ? "short book" : "short books")" : lessThanPage ? "1 page" : "\(pages.formatted()) \(pages == 1 ? "page" : "pages")")
                 .font(KiviTheme.medium(42)).foregroundStyle(KiviTheme.ink)
                 .lineLimit(1).minimumScaleFactor(0.65)
             if books == 0 {
-                Text("of writing!").font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted)
+                Text("of writing!").font(KiviType.body).foregroundStyle(KiviTheme.muted)
             }
         }.multilineTextAlignment(.trailing)
     }
-    private var metricDivider: some View { Rectangle().fill(KiviTheme.line).frame(width: 1, height: 52).padding(.horizontal, 24) }
+    private var metricDivider: some View { Rectangle().fill(KiviTheme.line).frame(width: 1, height: 52).padding(.horizontal, KiviSpace.s24) }
     private func speed(at progress: Double) -> String {
         report.dictationWPM.map { "\(($0 * progress).formatted(.number.precision(.fractionLength(0)))) WPM" } ?? "—"
     }
@@ -208,27 +208,27 @@ struct InsightsPage: View {
         return "\(Int(shown / 3600))h \(Int(shown.truncatingRemainder(dividingBy: 3600) / 60))m"
     }
     private func metric(_ value: String, _ label: String, finalValue: String, prominent: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: KiviSpace.s8) {
             Text(value).font(KiviTheme.medium(prominent ? 64 : 29)).monospacedDigit().foregroundStyle(prominent ? KiviTheme.green : KiviTheme.ink).lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted)
+            Text(label).font(KiviType.body).foregroundStyle(KiviTheme.muted)
         }.frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore).accessibilityLabel("\(label), \(finalValue)")
     }
     private var activity: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
             HStack {
-                Text("last 7 days").font(KiviTheme.medium(17))
+                Text("last 7 days").font(KiviType.title)
                 Spacer()
             }
-            Text(bucketCaption).font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+            Text(bucketCaption).font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                 .frame(height: 32, alignment: .topLeading)
             GeometryReader { geometry in
-                HStack(alignment: .bottom, spacing: 6) {
+                HStack(alignment: .bottom, spacing: KiviSpace.s6) {
                     ForEach(activityReport.buckets) { bucket in bucketColumn(bucket, height: geometry.size.height) }
                 }
             }.frame(minHeight: 126)
                 .onHover { inside in if !inside { hoveredBucket = nil } }
-        }.frame(maxHeight: .infinity, alignment: .topLeading).padding(20).insightPanel()
+        }.frame(maxHeight: .infinity, alignment: .topLeading).padding(KiviSpace.s20).insightPanel()
     }
     private var focusedBucket: KiviInsightBucket? { activityReport.buckets.first { $0.id == hoveredBucket } }
     private var bucketCaption: String {
@@ -238,13 +238,13 @@ struct InsightsPage: View {
     private func bucketColumn(_ bucket: KiviInsightBucket, height: CGFloat) -> some View {
         let peak = max(1, activityReport.buckets.map(\.words).max() ?? 1)
         let highlighted = hoveredBucket == bucket.id
-        return VStack(spacing: 8) {
+        return VStack(spacing: KiviSpace.s8) {
             Spacer(minLength: 0)
             RoundedRectangle(cornerRadius: 3)
-                .fill(KiviTheme.green.opacity(highlighted ? 1 : 0.65))
+                .fill(KiviTheme.green.opacity(highlighted ? 1 : 0.9))
                 .frame(height: bucket.words > 0 ? max(4, (height - 32) * Double(bucket.words) / Double(peak)) * progress : 2)
             Text(bucket.id.formatted(.dateTime.weekday(.abbreviated)))
-                .font(KiviTheme.body(11)).foregroundStyle(highlighted ? KiviTheme.ink : KiviTheme.muted)
+                .font(KiviType.caption).foregroundStyle(highlighted ? KiviTheme.ink : KiviTheme.muted)
                 .lineLimit(1).minimumScaleFactor(0.8)
         }.frame(maxWidth: .infinity).frame(height: height).contentShape(Rectangle())
             .focusable()
@@ -262,11 +262,11 @@ struct InsightsPage: View {
             .help("\(dateRange(bucket.id, bucket.end)): \(bucket.words.formatted()) words")
     }
     private var destinations: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
             HStack {
-                Text("apps").font(KiviTheme.medium(17))
+                Text("apps").font(KiviType.title)
                 Spacer()
-                Text("% of dictations").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                Text("% of dictations").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
             }
             VStack(spacing: 0) {
                 ForEach(showAllApps ? report.apps : Array(report.apps.prefix(3))) { app in
@@ -277,24 +277,26 @@ struct InsightsPage: View {
                 }
             }
             if report.apps.count > 3 {
-                Button(showAllApps ? "show less" : "show more") { showAllApps.toggle() }
-                    .buttonStyle(KiviButton()).accessibilityValue(showAllApps ? "expanded" : "collapsed")
+                Button(showAllApps ? "show less" : "show more") {
+                    withAnimation(reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(0.22)) { showAllApps.toggle() }
+                }
+                    .buttonStyle(KiviButton(.quiet, size: .small)).accessibilityValue(showAllApps ? "expanded" : "collapsed")
             }
-        }.frame(maxHeight: .infinity, alignment: .topLeading).padding(20).insightPanel()
+        }.frame(maxHeight: .infinity, alignment: .topLeading).padding(KiviSpace.s20).insightPanel()
     }
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("No saved dictations").font(KiviTheme.medium(17))
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
+            Text("No saved dictations").font(KiviType.title)
             Text("Dictations saved in History will appear here.")
-                .font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted)
-            Button("go to record") { model.page = .record }.buttonStyle(KiviButton())
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(24).insightPanel()
+                .font(KiviType.body).foregroundStyle(KiviTheme.muted)
+            Button("go to record") { model.page = .record }.buttonStyle(KiviButton(.primary))
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(KiviSpace.s24).insightPanel()
     }
     private func status(title: String, message: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(KiviTheme.medium(17))
-            Text(message).font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted)
-        }.padding(.vertical, 40).frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: KiviSpace.s12) {
+            Text(title).font(KiviType.title)
+            Text(message).font(KiviType.body).foregroundStyle(KiviTheme.muted)
+        }.padding(.vertical, KiviSpace.s40).frame(maxWidth: .infinity, alignment: .leading)
     }
     private func dateRange(_ start: Date, _ end: Date) -> String {
         let last = Calendar.current.date(byAdding: .day, value: -1, to: end) ?? start
@@ -314,20 +316,20 @@ private struct InsightAppRow: View {
     private var shareLabel: String { share > 0 && share < 0.01 ? "<1%" : share.formatted(.percent.precision(.fractionLength(0))) }
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: KiviSpace.s12) {
                 AppGlyph(name: app.name, size: 24)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: KiviSpace.s6) {
                     HStack {
-                        Text(app.name).font(KiviTheme.medium(15)).lineLimit(1)
+                        Text(app.name).font(KiviType.calloutStrong).lineLimit(1)
                         Spacer(minLength: 6)
-                        Text(progress < 1 ? (share * progress).formatted(.percent.precision(.fractionLength(0))) : shareLabel).monospacedDigit().font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                        Text(progress < 1 ? (share * progress).formatted(.percent.precision(.fractionLength(0))) : shareLabel).monospacedDigit().font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                     }
                     GeometryReader { geometry in
                         Capsule().fill(KiviTheme.green.opacity(0.09))
-                            .overlay(alignment: .leading) { Capsule().fill(KiviTheme.green.opacity(hovering ? 0.95 : 0.55)).frame(width: max(0, geometry.size.width * share * progress)) }
+                            .overlay(alignment: .leading) { Capsule().fill(KiviTheme.green.opacity(hovering ? 1 : 0.88)).frame(width: max(0, geometry.size.width * share * progress)) }
                     }.frame(height: 4)
                 }
-            }.padding(.vertical, 10).padding(.horizontal, 6)
+            }.padding(.vertical, KiviSpace.s12).padding(.horizontal, KiviSpace.s6)
                 .background(hovering ? KiviTheme.green.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(app.name == "Unknown app")
             .onHover { hovering = $0 }

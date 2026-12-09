@@ -2,119 +2,154 @@ import SwiftUI
 
 struct KiviTalkHistoryView: View {
     @ObservedObject var conversation: KiviTalkConversation
+    @Binding var removingChange: UUID?
 
     private var visibleChanges: [KiviTalkChangeRecord] {
         conversation.changes.filter { $0.state != .removed && $0.state != .undone }
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                Text("changes").font(KiviTheme.heading()).accessibilityAddTraits(.isHeader)
-                if let error = conversation.historyError {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(error).font(KiviTheme.body(14)).fixedSize(horizontal: false, vertical: true)
-                        Button("try again") { conversation.refreshChanges() }.buttonStyle(KiviButton())
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            if let error = conversation.historyError {
+                VStack(alignment: .leading, spacing: KiviSpace.s12) {
+                    Text(error).font(KiviType.body).fixedSize(horizontal: false, vertical: true)
+                    Button("try again") { conversation.refreshChanges() }.buttonStyle(KiviButton())
+                }.padding(KiviSpace.s20)
+            }
+            if visibleChanges.isEmpty && conversation.historyError == nil {
+                Text("Nothing yet. When you save something I suggest in our conversation, it shows up here.")
+                    .font(KiviType.footnote).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    .padding(KiviSpace.s20)
+            }
+            ForEach(Array(visibleChanges.enumerated()), id: \.element.id) { index, record in
+                if index > 0 || conversation.historyError != nil { KiviCardDivider() }
+                KiviTalkHistoryRow(record: record, canUndo: conversation.canRemoveChange(record), confirmingUndo: Binding(get: { removingChange == record.id }, set: { removingChange = $0 ? record.id : nil })) {
+                    conversation.removeChange(record.id)
                 }
-                if visibleChanges.isEmpty && conversation.historyError == nil {
-                    VStack(spacing: 12) {
-                        Image(systemName: "clock").font(.system(size: 25, weight: .light)).foregroundStyle(KiviTheme.muted)
-                        Text("no saved changes").font(KiviTheme.serif(25))
-                        Text("Preferences you save through for you will appear here.")
-                            .font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).multilineTextAlignment(.center).frame(maxWidth: 360)
-                    }.frame(maxWidth: .infinity).padding(.vertical, 65)
-                }
-                ForEach(visibleChanges) { record in
-                    KiviTalkHistoryRow(record: record, canUndo: conversation.canRemoveChange(record)) {
-                        conversation.removeChange(record.id)
-                    }
-                }
-            }.frame(maxWidth: 690, alignment: .leading).padding(.horizontal, 36).padding(.top, 26).padding(.bottom, 36)
-                .frame(maxWidth: .infinity)
+            }
         }
+        .kiviCardSurface()
         .onAppear { conversation.refreshChanges() }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in conversation.refreshChanges() }
     }
 }
 
+/// One saved preference. The rule leads; the app and date are metadata; actions come forward on hover or keyboard focus.
 private struct KiviTalkHistoryRow: View {
     let record: KiviTalkChangeRecord
     let canUndo: Bool
+    @Binding var confirmingUndo: Bool
     let onUndo: () -> Void
     @State private var details = false
-    @State private var confirmingUndo = false
+    @State private var hovering = false
+    @FocusState private var actionFocused: Bool
+
+    private var showsActions: Bool { hovering || actionFocused || details || confirmingUndo }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            Rectangle().fill(KiviTheme.line).frame(height: 1)
-            HStack(alignment: .top, spacing: 12) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 18) {
-                        ForEach(record.apps, id: \.self) { app in appLabel(app, size: 16) }
-                    }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(record.apps, id: \.self) { app in appLabel(app, size: 16) }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                if record.state != .saved || !canUndo {
-                    Text(stateLabel).font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+        VStack(alignment: .leading, spacing: KiviSpace.s12) {
+            HStack(alignment: .top, spacing: KiviSpace.s12) {
+                VStack(alignment: .leading, spacing: KiviSpace.s8) {
+                    Text(record.instructions).font(KiviType.callout).foregroundStyle(KiviTheme.ink).lineSpacing(3)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    meta
                 }
-            }
-            Text(record.date.formatted(date: .abbreviated, time: .shortened)).font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
-            Text(record.instructions).font(KiviTheme.body(15)).lineSpacing(3).textSelection(.enabled)
-            HStack(spacing: 18) {
-                Button(details ? "hide details" : "details") { details.toggle(); confirmingUndo = false }.buttonStyle(KiviButton())
-                if record.state == .saved && canUndo && !confirmingUndo {
-                    Button("remove change…") { confirmingUndo = true }.buttonStyle(KiviButton())
-                }
+                Spacer(minLength: 0)
+                actions
             }
             if details {
                 ForEach(comparisonGroups, id: \.self) { apps in
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: KiviSpace.s16) {
                         if comparisonGroups.count > 1 {
-                            Text(apps.joined(separator: " · ")).font(KiviTheme.medium(13))
+                            Text(apps.joined(separator: " · ")).font(KiviType.footnoteStrong)
                         }
                         ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top, spacing: 18) {
-                            previousValues(apps).frame(width: 250, alignment: .leading)
-                            Image(systemName: "arrow.right").foregroundStyle(KiviTheme.muted).padding(.top, 3).accessibilityHidden(true)
-                            snapshot("updated", data: record.after, app: apps[0]).frame(width: 250, alignment: .leading)
+                        HStack(alignment: .top, spacing: KiviSpace.s20) {
+                            previousValues(apps).frame(width: 230, alignment: .leading)
+                            Image(systemName: "arrow.right").foregroundStyle(KiviTheme.muted).padding(.top, KiviSpace.s4).accessibilityHidden(true)
+                            snapshot("updated", data: record.after, app: apps[0]).frame(width: 230, alignment: .leading)
                         }
-                        VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: KiviSpace.s20) {
                             previousValues(apps)
                             Image(systemName: "arrow.down").foregroundStyle(KiviTheme.muted).accessibilityHidden(true)
                             snapshot("updated", data: record.after, app: apps[0])
                         }
                         }
-                    }.padding(18)
+                    }.padding(KiviSpace.s16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+                        .background(KiviTheme.background, in: RoundedRectangle(cornerRadius: KiviRadius.control, style: .continuous))
                 }
             }
 
             if confirmingUndo {
-                Text("Remove this preference from \(record.apps.joined(separator: " and "))? Later changes will stay.").font(KiviTheme.body(14))
-                HStack(spacing: 12) {
-                    Button("cancel") { confirmingUndo = false }.buttonStyle(KiviButton())
-                    Button("remove change") { onUndo(); confirmingUndo = false }.buttonStyle(KiviButton(primary: true)).disabled(!canUndo)
+                HStack(spacing: KiviSpace.s8) {
+                    Text("Remove this from \(record.apps.joined(separator: " and "))? Later changes stay.")
+                        .font(KiviType.footnote).foregroundStyle(KiviTheme.ink).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: KiviSpace.s8)
+                    Button("cancel") { confirmingUndo = false }.buttonStyle(KiviButton(.quiet, size: .small))
+                    Button("remove") { onUndo(); confirmingUndo = false }.buttonStyle(KiviButton(.destructive, size: .small)).disabled(!canUndo)
                 }
             }
             if details && record.state == .saved && !canUndo {
                 Text("This entry could not be safely read. Your current preferences have not been changed.")
-                    .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+                    .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
             } else if record.state == .needsReview {
                 Text("An interrupted change couldn’t be verified. Review your current rules in Styles.")
-                    .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+                    .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
             }
-        }.accessibilityElement(children: .contain)
+        }
+        .padding(.horizontal, KiviSpace.s20).padding(.vertical, KiviSpace.s16)
+        .contentShape(Rectangle())
+        .onHover { over in withAnimation(KiviMotion.hover) { hovering = over } }
+        .accessibilityElement(children: .contain)
     }
 
-    private func appLabel(_ app: String, size: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            AppGlyph(name: app, size: 22)
-            Text(app).font(KiviTheme.medium(size)).fixedSize(horizontal: false, vertical: true)
+    private var meta: some View {
+        HStack(spacing: KiviSpace.s8) {
+            ForEach(record.apps, id: \.self) { app in
+                HStack(spacing: KiviSpace.s6) {
+                    AppGlyph(name: app, size: 14)
+                    Text(app).font(KiviType.captionStrong).foregroundStyle(KiviTheme.ink)
+                }
+                .padding(.leading, KiviSpace.s6).padding(.trailing, KiviSpace.s8).padding(.vertical, 3)
+                .background(KiviTheme.wash.opacity(KiviTint.rest), in: Capsule())
+            }
+            Text(savedLabel).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
+                .help(record.date.formatted(date: .complete, time: .shortened))
+            if record.state != .saved || !canUndo {
+                Text("·  " + stateLabel).font(KiviType.caption).foregroundStyle(KiviTheme.danger)
+            }
         }
+    }
+
+    private var actions: some View {
+        HStack(spacing: KiviSpace.s2) {
+            Button { details.toggle(); confirmingUndo = false } label: {
+                Image(systemName: details ? "chevron.up" : "chevron.down").font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(KiviButton(.quiet, size: .small))
+            .help(details ? "hide details" : "show what changed")
+            .accessibilityLabel(details ? "hide details" : "show what changed")
+            .focused($actionFocused)
+            if record.state == .saved && canUndo {
+                Button { confirmingUndo = true; details = false } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(KiviButton(.quiet, size: .small))
+                .help("remove")
+                .accessibilityLabel("remove this preference")
+                .focused($actionFocused)
+                .disabled(confirmingUndo)
+            }
+        }
+        // Faint at rest rather than hidden, so VoiceOver and the keyboard can always reach them; full strength on hover or focus.
+        .opacity(showsActions ? 1 : 0.35)
+    }
+
+    private var savedLabel: String {
+        let sameYear = Calendar.current.isDate(record.date, equalTo: Date(), toGranularity: .year)
+        let day = sameYear ? record.date.formatted(.dateTime.day().month(.abbreviated))
+                           : record.date.formatted(.dateTime.day().month(.abbreviated).year())
+        return "saved " + day
     }
 
     private var stateLabel: String {
@@ -140,7 +175,7 @@ private struct KiviTalkHistoryRow: View {
 
     private func previousValues(_ apps: [String]) -> some View {
         let same = apps.allSatisfy { snapshotText(record.before, app: $0) == snapshotText(record.before, app: apps[0]) }
-        return VStack(alignment: .leading, spacing: 18) {
+        return VStack(alignment: .leading, spacing: KiviSpace.s20) {
             if same { snapshot("previous", data: record.before, app: apps[0]) }
             else {
                 ForEach(apps, id: \.self) { app in snapshot("previous · " + app, data: record.before, app: app) }
@@ -153,16 +188,16 @@ private struct KiviTalkHistoryRow: View {
         let parts = value.components(separatedBy: "\n")
         let hasTone = value.hasPrefix("Tone: ")
         let paragraphs = hasTone ? Array(parts.dropFirst()) : parts
-        return VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(label).font(KiviTheme.medium(12)).foregroundStyle(KiviTheme.muted)
+        return VStack(alignment: .leading, spacing: KiviSpace.s12) {
+            VStack(alignment: .leading, spacing: KiviSpace.s6) {
+                Text(label).font(KiviType.captionStrong).foregroundStyle(KiviTheme.muted)
                 if hasTone {
                     Text(parts[0].replacingOccurrences(of: "Tone: ", with: "") + " tone")
-                        .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+                        .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
                 }
             }
             Text(paragraphs.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines))
-                .font(KiviTheme.body(14)).lineSpacing(5).foregroundStyle(KiviTheme.ink).textSelection(.enabled)
+                .font(KiviType.body).lineSpacing(5).foregroundStyle(KiviTheme.ink).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -184,13 +219,13 @@ private struct KiviTalkHistoryRow: View {
 struct KiviTalkModelSettings: View {
     @ObservedObject var conversation: KiviTalkConversation
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("for you model").font(KiviTheme.medium(16))
-            KiviSettingsChoices(label: "for you model", selection: Binding(get: { conversation.usesGroq }, set: { conversation.selectGroq($0) }),
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
+            Text("chat model").font(KiviType.calloutStrong)
+            KiviSettingsChoices(label: "chat model", selection: Binding(get: { conversation.usesGroq }, set: { conversation.selectGroq($0) }),
                                 options: [(true, "Groq"), (false, "on this Mac")])
                 .disabled(conversation.busy || conversation.listening || conversation.transcribing)
             Text(conversation.usesGroq ? "Groq interprets conversation requests using your saved key. On this Mac keeps the conversation local." : "Conversation requests are interpreted locally, without an API key.")
-                .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
-        }.padding(20)
+                .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
+        }.padding(KiviSpace.s20)
     }
 }

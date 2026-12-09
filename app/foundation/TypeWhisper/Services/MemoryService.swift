@@ -155,16 +155,6 @@ Return ONLY the JSON array, nothing else.
         logger.info("Memory service started listening")
     }
 
-    func stopListening() {
-        if let id = eventSubscriptionId {
-            EventBus.shared.unsubscribe(id: id)
-            eventSubscriptionId = nil
-        }
-        extractionTask?.cancel()
-        activeExtractionID = nil
-        extractionTask = nil
-    }
-
     // MARK: - Extraction
 
     nonisolated static func shouldAttemptExtraction(

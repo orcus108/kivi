@@ -19,6 +19,8 @@ struct StylesPage: View {
     @State private var showLanguagePicker = false
     @State private var showSecondLanguagePicker = false
     @State private var showApps = false
+    @State private var groupButtonCenter: CGPoint?
+    @State private var groupOrigin: UnitPoint?
     @State private var showLanguage = false
     @FocusState private var languageDialogFocused: Bool
     @State private var hoveredStyleIcon: String?
@@ -28,15 +30,19 @@ struct StylesPage: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .trailing) {
+                Color.clear.kiviReportFrame(into: $stylesFrame).accessibilityHidden(true)
                 ScrollView {
                     PageContent {
-                        if showApps { appManagementPage } else { overview }
+                        // Manage apps opens like a page of its own: it rises in, styles fade away quickly, and back reverses it.
+                        if showApps { appManagementPage.transition(KiviMotion.pageSwap(reduce: reduceMotion)) }
+                        else { overview.transition(KiviMotion.pageSwap(reduce: reduceMotion)) }
                     }
                 }.disabled(drawerIsOpen || modalIsOpen)
                     .accessibilityHidden(drawerIsOpen || modalIsOpen)
                 if drawerIsOpen {
-                    Color.black.opacity(0.35).transition(.opacity).onTapGesture { closeDrawer() }.accessibilityHidden(true)
+                    Color.black.opacity(0.35).transition(KiviMotion.scrim(reduce: reduceMotion)).onTapGesture { closeDrawer() }.accessibilityHidden(true)
                     if let editing {
+                        ZStack {
                         StyleDetail(style: editing, appName: editingApp, styles: model.saved.styles, onClose: closeDrawer, onSave: { updated in
                             model.saveStyle(updated, app: editingApp)
                             self.editing = updated
@@ -46,18 +52,21 @@ struct StylesPage: View {
                             if let app = editingApp { model.resetAppStyle(app) }; closeDrawer()
                         }, overrideApps: Set(model.saved.appOverrides.keys), hasOverride: editingApp.map { model.saved.appOverrides[$0] != nil } ?? false)
                         .id(editingApp ?? editing.id)
+                        }
                         .frame(width: min(700, geometry.size.width))
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .background { Rectangle().fill(KiviTheme.background).shadow(color: .black.opacity(0.2), radius: 24, x: -6) }
+                        // A solid panel slides from (and back to) the edge it lives on; fading it
+                        // too would make it read as a ghost. Switching apps inside it swaps in place.
+                        .transition(KiviMotion.trailingDrawer(reduce: reduceMotion))
                     }
                 }
-                if showLanguage || (globalRules.editing && globalRules.editingID == nil) {
+                if showLanguage {
                     ZStack {
                         Color.black.opacity(0.5).contentShape(Rectangle())
                             .onTapGesture(perform: dismissModal).accessibilityHidden(true)
                         ScrollView {
                             VStack(spacing: 0) {
-                                if showLanguage { languageCard }
-                                else { KiviGlobalRuleDialog(editor: globalRules) }
+                                languageCard
                             }.fixedSize(horizontal: false, vertical: true).background {
                                 GeometryReader { content in
                                     Color.clear
@@ -71,36 +80,34 @@ struct StylesPage: View {
                             .clipShape(RoundedRectangle(cornerRadius: 16))
                             .overlay(RoundedRectangle(cornerRadius: 16).stroke(KiviTheme.line))
                             .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
-                            .padding(24)
+                            .padding(KiviSpace.s24)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity).onExitCommand(perform: dismissModal)
+                        .transition(KiviMotion.modal(reduce: reduceMotion)).onExitCommand(perform: dismissModal)
                 }
                 if creatingGroup {
-                    libraryFormOverlay(reduceMotion: model.saved.reduceMotion || systemReduceMotion, onDismiss: { creatingGroup = false }) {
-                        VStack(alignment: .leading, spacing: 22) {
-                            Text("new group").font(KiviTheme.medium(22))
-                            TextField("group name", text: $groupName).textFieldStyle(.plain).font(KiviTheme.body(19))
-                                .padding(.vertical, 10).overlay(alignment: .bottom) { Rectangle().fill(KiviTheme.line).frame(height: 1) }
+                    libraryFormOverlay(reduceMotion: reduceMotion, origin: groupOrigin, onDismiss: { creatingGroup = false }) {
+                        VStack(alignment: .leading, spacing: KiviSpace.s24) {
+                            Text("new group").font(KiviType.headline)
+                            TextField("group name", text: $groupName).textFieldStyle(.plain).font(KiviType.titleRegular)
+                                .padding(.vertical, KiviSpace.s12).overlay(alignment: .bottom) { Rectangle().fill(KiviTheme.line).frame(height: 1) }
                                 .accessibilityLabel("group name")
-                            Text("Add apps and writing instructions after creating your group.").font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
+                            Text("Add apps and writing instructions after creating your group.").font(KiviType.body).foregroundStyle(KiviTheme.muted)
                             if !groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !validGroupName {
-                                Text("Choose a different group name.").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                                Text("Choose a different group name.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                             }
                             HStack {
                                 Spacer()
-                                Button("cancel") { creatingGroup = false }.buttonStyle(KiviButton()).keyboardShortcut(.cancelAction)
+                                Button("cancel") { creatingGroup = false }.buttonStyle(KiviButton(.quiet)).keyboardShortcut(.cancelAction)
                                 Button("create group") {
                                     let group = WritingStyle(id: UUID().uuidString, name: groupName.trimmingCharacters(in: .whitespacesAndNewlines), subtitle: "", mode: "balanced", rules: "", apps: "")
                                     model.saveStyle(group, app: nil); creatingGroup = false; editingApp = nil; editing = group
                                 }.buttonStyle(KiviButton(primary: true)).disabled(!validGroupName)
                             }
-                        }.padding(32).frame(width: 480).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
+                        }.padding(KiviSpace.s32).frame(width: 480).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
                     }
                 }
 
             }
-            .animation(model.saved.reduceMotion ? nil : .easeInOut(duration: 0.16), value: drawerIsOpen)
-            .animation(model.saved.reduceMotion ? nil : .easeInOut(duration: 0.16), value: modalIsOpen)
         }
         .onAppear {
             model.refreshWritingPreferences()
@@ -114,18 +121,23 @@ struct StylesPage: View {
         let name = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
         return !name.isEmpty && name.count <= 60 && !model.saved.styles.contains { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
     }
-    private var modalIsOpen: Bool { showLanguage || (globalRules.editing && globalRules.editingID == nil) || creatingGroup }
+    private var modalIsOpen: Bool { showLanguage || creatingGroup }
     private func dismissModal() {
         guard !showLanguagePicker && !showSecondLanguagePicker else { return }
-        showLanguage = false; globalRules.cancel()
+        showLanguage = false
     }
     private var overview: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: KiviSpace.s12) {
                 PageTitle(title: "styles")
                 Spacer()
-                Button { groupName = ""; creatingGroup = true } label: { Label("new group", systemImage: "plus") }.buttonStyle(KiviButton())
-                Button { appSearch = ""; showApps = true } label: { Label("manage apps", systemImage: "square.grid.2x2") }.buttonStyle(KiviButton())
+                Button {
+                    groupName = ""
+                    groupOrigin = kiviAnchor(groupButtonCenter, in: stylesFrame)
+                    creatingGroup = true
+                } label: { Label("new group", systemImage: "plus") }.buttonStyle(KiviButton())
+                    .kiviReportCenter(into: $groupButtonCenter)
+                Button { appSearch = ""; setShowApps(true) } label: { Label("manage apps", systemImage: "square.grid.2x2") }.buttonStyle(KiviButton())
                 Button {
                     autoDetect = settings.languageSelection == .auto
                     let codes = settings.languageSelection.selectedCodes
@@ -138,15 +150,15 @@ struct StylesPage: View {
                     styleRow(style)
                     if style.id != model.saved.styles.last?.id { Divider().overlay(KiviTheme.line) }
                 }
-            }.padding(.top, 24)
-            KiviGlobalRulesView(editor: globalRules).padding(.top, 36)
+            }.padding(.top, KiviSpace.s24).kiviReveal(1)
+            KiviGlobalRulesView(editor: globalRules).padding(.top, KiviSpace.s40).kiviReveal(2)
         }
     }
     private var filteredApps: [String] { assignedApps.filter { appSearch.isEmpty || $0.localizedCaseInsensitiveContains(appSearch) } }
     private var appManagementPage: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            Button { showAppPicker = false; showApps = false } label: { Label("styles", systemImage: "chevron.left") }
-                .buttonStyle(.plain).font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).accessibilityLabel("back to styles")
+        VStack(alignment: .leading, spacing: KiviSpace.s24) {
+            Button { showAppPicker = false; setShowApps(false) } label: { Label("styles", systemImage: "chevron.left") }
+                .buttonStyle(.plain).font(KiviType.body).foregroundStyle(KiviTheme.muted).accessibilityLabel("back to styles")
             HStack {
                 PageTitle(title: "manage apps")
                 Spacer()
@@ -158,25 +170,26 @@ struct StylesPage: View {
                         }
                     }
             }
-            Text("Choose an app to adjust its writing style.").font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted)
-            TextField("search apps", text: $appSearch).textFieldStyle(.plain).font(KiviTheme.body(15))
-                .padding(12).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            Text("Choose an app to adjust its writing style.").font(KiviType.body).foregroundStyle(KiviTheme.muted).kiviReveal(1)
+            TextField("search apps", text: $appSearch).textFieldStyle(.plain).font(KiviType.callout)
+                .padding(KiviSpace.s12).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.line)).accessibilityLabel("search app preferences")
+                .kiviReveal(2)
             if filteredApps.isEmpty {
                 Text(appSearch.isEmpty ? "No app preferences yet. Add an app to get started." : "No apps found.")
-                    .font(KiviTheme.body(15)).foregroundStyle(KiviTheme.muted).padding(.vertical, 24)
+                    .font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.vertical, KiviSpace.s24)
             } else {
                 VStack(spacing: 0) {
                     ForEach(filteredApps, id: \.self) { app in
                         Button { openApp(app) } label: {
-                            HStack(spacing: 12) {
+                            HStack(spacing: KiviSpace.s12) {
                                 AppGlyph(name: app, size: 28)
-                                Text(app).font(KiviTheme.body(16))
+                                Text(app).font(KiviType.callout)
                                 Spacer()
                                 Text(model.saved.appOverrides[app] == nil ? styleForApp(app).name : "custom rules · \(styleForApp(app).mode)")
-                                    .font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
+                                    .font(KiviType.body).foregroundStyle(KiviTheme.muted)
                                 Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(KiviTheme.muted)
-                            }.padding(.horizontal, 16).padding(.vertical, 16).contentShape(Rectangle())
+                            }.padding(.horizontal, KiviSpace.s16).padding(.vertical, KiviSpace.s16).contentShape(Rectangle())
                                 .background(hoveredApp == app ? KiviTheme.ink.opacity(0.04) : .clear)
                         }.buttonStyle(.plain).onHover { hoveredApp = $0 ? app : nil }
                         if app != filteredApps.last { Rectangle().fill(KiviTheme.line).frame(height: 1).padding(.leading, 56) }
@@ -184,23 +197,24 @@ struct StylesPage: View {
                 }.background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 10))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(KiviTheme.line))
+                    .kiviReveal(3)
             }
         }.foregroundStyle(KiviTheme.ink)
-            .onExitCommand { if !drawerIsOpen && !showAppPicker { showApps = false } }
-    }
-    private func sectionHeading(_ title: String) -> some View {
-        HStack(spacing: 12) {
-            Text(title).font(KiviTheme.medium(17))
-            Rectangle().fill(KiviTheme.line).frame(height: 1)
-        }.padding(.bottom, 12)
+            .onExitCommand { if !drawerIsOpen && !showAppPicker { setShowApps(false) } }
     }
     private var assignedApps: [String] { Array(Set(model.saved.styles.flatMap { $0.apps.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) } } + Array(model.saved.appOverrides.keys))).filter { !$0.isEmpty }.sorted() }
     private var drawerIsOpen: Bool { editing != nil }
+    private var reduceMotion: Bool { model.saved.reduceMotion || systemReduceMotion }
+    /// The styles page in window coordinates, for forms that grow out of their button.
+    @State private var stylesFrame: CGRect = .zero
+    private func setShowApps(_ open: Bool) {
+        withAnimation(reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(open ? 0.28 : 0.2)) { showApps = open }
+    }
     private func closeDrawer() {
-        withAnimation(model.saved.reduceMotion ? nil : .easeInOut(duration: 0.2)) { editing = nil; editingApp = nil }
+        editing = nil; editingApp = nil
     }
     private func openApp(_ app: String) {
-        withAnimation(model.saved.reduceMotion ? nil : .easeInOut(duration: 0.2)) { editingApp = app
+        do { editingApp = app
             var draft = styleForApp(app)
             if let group = model.saved.styles.first(where: { $0.id != "other" && $0.appNames.contains(app) }) ?? model.saved.styles.first(where: { $0.id == "other" }) {
                 draft.id = group.id; draft.name = group.name
@@ -213,22 +227,22 @@ struct StylesPage: View {
         model.saved.appOverrides[app] ?? model.saved.styles.first(where: { $0.id != "other" && $0.appNames.contains(app) }) ?? model.saved.styles.first(where: { $0.id == "other" }) ?? WritingStyle.defaults[4]
     }
     private func styleRow(_ style: WritingStyle) -> some View {
-        Button { withAnimation(model.saved.reduceMotion ? nil : .easeInOut(duration: 0.2)) { hoveredStyleIcon = nil; editingApp = nil; editing = style } } label: {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(style.name).font(KiviTheme.medium(18))
+        Button { hoveredStyleIcon = nil; editingApp = nil; editing = style } label: {
+            HStack(spacing: KiviSpace.s16) {
+                VStack(alignment: .leading, spacing: KiviSpace.s8) {
+                    Text(style.name).font(KiviType.title)
                     if style.id == "other" {
-                        Text("everywhere else").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                        Text("everywhere else").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                     } else {
-                        HStack(spacing: 7) {
+                        HStack(spacing: KiviSpace.s8) {
                             ForEach(style.apps.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }, id: \.self) { app in
                                 AppGlyph(name: app, size: 23)
                                     .clipShape(RoundedRectangle(cornerRadius: 5))
                                     .onHover { hoveredStyleIcon = $0 ? app : nil }
                                     .overlay(alignment: .topLeading) {
                                         if hoveredStyleIcon == app {
-                                            Text(app).font(KiviTheme.body(12)).foregroundStyle(KiviTheme.ink)
-                                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                            Text(app).font(KiviType.caption).foregroundStyle(KiviTheme.ink)
+                                                .padding(.horizontal, KiviSpace.s8).padding(.vertical, KiviSpace.s6)
                                                 .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 6))
                                                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(KiviTheme.line))
                                                 .fixedSize().offset(y: 28).allowsHitTesting(false)
@@ -241,30 +255,33 @@ struct StylesPage: View {
                 }
                 Spacer(minLength: 12)
                 Text(KiviStyleRouter.load().enabled.contains(style.id) ? style.mode : "default")
-                    .font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
+                    .font(KiviType.body).foregroundStyle(KiviTheme.muted)
                 Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(KiviTheme.muted)
-            }.padding(.horizontal, 12).padding(.vertical, 22).frame(minHeight: 84).contentShape(Rectangle())
+            }.padding(.horizontal, KiviSpace.s12).padding(.vertical, KiviSpace.s24).frame(minHeight: 84).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .accessibilityLabel("\(style.name), \(style.id == "other" ? "everywhere else" : style.apps)")
             .accessibilityValue(KiviStyleRouter.load().enabled.contains(style.id) ? style.mode : "default")
             .onHover { hoveredStyle = $0 ? style.id : (hoveredStyle == style.id ? nil : hoveredStyle) }
-            .animation(.easeOut(duration: 0.12), value: hoveredStyle == style.id)
+            .animation(KiviMotion.hover, value: hoveredStyle == style.id)
             .background(hoveredStyle == style.id ? KiviTheme.panel : .clear, in: RoundedRectangle(cornerRadius: 8))
     }
     private var languageCard: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: KiviSpace.s24) {
             HStack {
-                Text("language").font(KiviTheme.medium(20))
+                Text("language").font(KiviType.title)
                 Spacer()
                 IconButton(icon: "xmark", label: "close language", action: dismissModal)
             }
-            VStack(alignment: .leading, spacing: 12) {
-                Text("spoken language").font(KiviTheme.medium(14))
-                Text("Detect it automatically, or choose a language.").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
-                HStack(spacing: 10) {
-                Button { settings.languageSelection = .auto; autoDetect = true } label: {
-                    HStack(spacing: 7) { if autoDetect { Image(systemName: "checkmark").font(.system(size: 11, weight: .medium)) }; Text("auto-detect") }
-                }.buttonStyle(KiviButton(primary: autoDetect))
+            VStack(alignment: .leading, spacing: KiviSpace.s12) {
+                Text("spoken language").font(KiviType.bodyStrong)
+                Text("Detect it automatically, or choose a language.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                HStack(spacing: KiviSpace.s12) {
+                KiviChoiceGroup {
+                    Button { settings.languageSelection = .auto; autoDetect = true } label: {
+                        HStack(spacing: KiviSpace.s8) { if autoDetect { Image(systemName: "checkmark").font(.system(size: 11, weight: .medium)) }; Text("auto-detect") }
+                    }.buttonStyle(KiviChoiceStyle(selected: autoDetect))
+                        .accessibilityAddTraits(autoDetect ? .isSelected : [])
+                }
                 Button { showLanguagePicker = true } label: {
                     menuLabel(settings.selectedLanguage.flatMap { code in settings.availableLanguages.first { $0.code == code }?.name } ?? "choose language", width: 180)
                 }.buttonStyle(.plain).accessibilityLabel("choose language")
@@ -279,9 +296,9 @@ struct StylesPage: View {
                 }
             }
             Rectangle().fill(KiviTheme.line).frame(height: 1)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("second language").font(KiviTheme.medium(14))
-                Text("Speak either language, or mix both.").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+            VStack(alignment: .leading, spacing: KiviSpace.s12) {
+                Text("second language").font(KiviType.bodyStrong)
+                Text("Speak either language, or mix both.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                 Button { showSecondLanguagePicker = true } label: { menuLabel(secondLanguage, width: 145) }
                     .buttonStyle(.plain).accessibilityLabel("second language").accessibilityValue(secondLanguage)
                     .popover(isPresented: $showSecondLanguagePicker) {
@@ -299,7 +316,7 @@ struct StylesPage: View {
 
             }
             HStack { Spacer(); Button("done", action: dismissModal).buttonStyle(KiviButton(primary: true)) }
-        }.padding(28).foregroundStyle(KiviTheme.ink)
+        }.padding(KiviSpace.s32).foregroundStyle(KiviTheme.ink)
             .focusable().focusEffectDisabled().focused($languageDialogFocused)
             .onAppear { languageDialogFocused = true }
             .onChange(of: showLanguagePicker) { _, open in if !open { languageDialogFocused = true } }
@@ -307,10 +324,9 @@ struct StylesPage: View {
             .onExitCommand(perform: dismissModal)
     }
     private func menuLabel(_ title: String, width: CGFloat) -> some View {
-        HStack { Text(title).font(KiviTheme.body(14)); Spacer(); Image(systemName: "chevron.down").font(.system(size: 10)) }
-            .padding(.horizontal, 12).frame(width: width + 24, height: 32)
-            .background(KiviTheme.background.opacity(0.2), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(KiviTheme.line))
+        HStack { Text(title).font(KiviType.body); Spacer(); Image(systemName: "chevron.down").font(.system(size: 10)) }
+            .padding(.horizontal, KiviSpace.s12).frame(width: width + 24, height: 32)
+            .background(KiviTheme.wash.opacity(KiviTint.rest), in: RoundedRectangle(cornerRadius: KiviRadius.control, style: .continuous))
     }
 
 }
@@ -331,21 +347,20 @@ private struct StyleLanguagePopover: View {
         choices.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
             HStack {
-                Text(title).font(KiviTheme.medium(17))
+                Text(title).font(KiviType.title)
                 Spacer()
-                Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 12)) }
-                    .buttonStyle(KiviButton()).accessibilityLabel("close languages")
+                IconButton(icon: "xmark", label: "close languages", action: onClose)
             }
-            TextField("search languages", text: $search).textFieldStyle(.plain).font(KiviTheme.body(14))
-                .padding(10).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 6))
+            TextField("search languages", text: $search).textFieldStyle(.plain).font(KiviType.body)
+                .padding(KiviSpace.s12).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(KiviTheme.line))
                 .accessibilityLabel("search languages")
             ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: KiviSpace.s6) {
                     if filteredChoices.isEmpty {
-                        Text("No languages found").font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).padding(.vertical, 12)
+                        Text("No languages found").font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.vertical, KiviSpace.s12)
                     }
                     ForEach(filteredChoices) { choice in
                         Button { onSelect(choice.id) } label: {
@@ -354,11 +369,11 @@ private struct StyleLanguagePopover: View {
                                 Spacer()
                                 if choice.id == selected { Image(systemName: "checkmark").foregroundStyle(KiviTheme.green) }
                             }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(KiviButton()).accessibilityAddTraits(choice.id == selected ? .isSelected : [])
+                        }.buttonStyle(KiviButton(.row)).accessibilityAddTraits(choice.id == selected ? .isSelected : [])
                     }
                 }
             }
-        }.padding(18).frame(width: 320, height: 390).foregroundStyle(KiviTheme.ink).background(KiviBackground())
+        }.padding(KiviSpace.s20).frame(width: 320, height: 390).foregroundStyle(KiviTheme.ink).background(KiviBackground())
             .onExitCommand(perform: onClose)
     }
 }
@@ -433,24 +448,23 @@ private struct StyleDetail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: KiviSpace.s16) {
                 Group {
                     if let appName { AppGlyph(name: appName, size: 46) }
                     else { Image(systemName: categoryIcon).font(.system(size: 23, weight: .light)).frame(width: 46, height: 46).background(KiviTheme.panel.opacity(0.9), in: RoundedRectangle(cornerRadius: 9)).overlay(RoundedRectangle(cornerRadius: 9).stroke(KiviTheme.line)) }
                 }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(appName ?? style.name).font(KiviTheme.medium(24))
-                    if appName == nil { Text(headerDescription).font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true) }
+                VStack(alignment: .leading, spacing: KiviSpace.s6) {
+                    Text(appName ?? style.name).font(KiviType.headline)
+                    if appName == nil { Text(headerDescription).font(KiviType.body).foregroundStyle(KiviTheme.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true) }
                 }
                 Spacer()
-                Button(action: onClose) { Image(systemName: "xmark").font(.system(size: 13)).frame(width: 42, height: 30) }
-                    .buttonStyle(.plain).background(KiviTheme.panel.opacity(0.7), in: RoundedRectangle(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).stroke(KiviTheme.line)).accessibilityLabel("close style")
-            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+                IconButton(icon: "xmark", label: "close style", action: onClose)
+            }.padding(KiviSpace.s24).frame(maxWidth: .infinity, alignment: .leading)
             Divider().overlay(KiviTheme.line)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if appName != nil {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: KiviSpace.s8) {
                             Button { showStyleChoices.toggle() } label: {
                                 HStack {
                                     Text("group · \(styles.first { $0.id == style.id }?.name ?? style.name)")
@@ -461,86 +475,86 @@ private struct StyleDetail: View {
                                 .accessibilityLabel("writing category")
                                 .accessibilityValue("\(style.name), \(showStyleChoices ? "expanded" : "collapsed")")
                             if showStyleChoices {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text("choose a group · saved with this style").font(KiviTheme.medium(13)).foregroundStyle(KiviTheme.muted).padding(6)
+                                VStack(alignment: .leading, spacing: KiviSpace.s6) {
+                                    Text("choose a group · saved with this style").font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.muted).padding(KiviSpace.s6)
                                     ForEach(styles) { candidate in
                                         Button { let rules = style.rules; let inherit = style.usesGroupTone; style = candidate; style.rules = rules; style.usesGroupTone = inherit; showStyleChoices = false } label: {
                                             HStack {
-                                                VStack(alignment: .leading, spacing: 3) {
-                                                    Text(candidate.name).font(KiviTheme.medium(14))
-                                                    Text(candidate.subtitle).font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+                                                VStack(alignment: .leading, spacing: KiviSpace.s4) {
+                                                    Text(candidate.name).font(KiviType.bodyStrong)
+                                                    Text(candidate.subtitle).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
                                                 }
                                                 Spacer()
                                                 if candidate.id == style.id { Image(systemName: "checkmark").foregroundStyle(KiviTheme.green) }
-                                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
-                                        }.buttonStyle(KiviButton())
+                                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, KiviSpace.s6)
+                                        }.buttonStyle(KiviButton(.row))
                                             .accessibilityAddTraits(candidate.id == style.id ? .isSelected : [])
                                     }
-                                }.padding(10).background(KiviTheme.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                                }.padding(KiviSpace.s12).background(KiviTheme.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.line))
                             }
-                        }.padding(.bottom, 24)
+                        }.padding(.bottom, KiviSpace.s24)
                     }
                     if appName == nil {
-                        Text("group name").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
-                        TextField("group name", text: $style.name).textFieldStyle(.plain).font(KiviTheme.body(18))
-                            .padding(12).background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 7))
-                            .accessibilityLabel("group name").padding(.bottom, 20)
+                        Text("group name").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                        TextField("group name", text: $style.name).textFieldStyle(.plain).font(KiviType.titleRegular)
+                            .padding(KiviSpace.s12).background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 7))
+                            .accessibilityLabel("group name").padding(.bottom, KiviSpace.s20)
                     } else {
                         Text(hasOverride ? "custom rules · group rules still apply unless they conflict" : "inherits group rules · add instructions just for this app below")
-                            .font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted).padding(.bottom, 16)
+                            .font(KiviType.footnote).foregroundStyle(KiviTheme.muted).padding(.bottom, KiviSpace.s16)
                         if hasOverride {
-                            Button("reset to group rules", action: onReset).buttonStyle(KiviButton()).padding(.bottom, 20)
+                            Button("reset to group rules", action: onReset).buttonStyle(KiviButton(.quiet, size: .small)).padding(.bottom, KiviSpace.s20)
                         }
                     }
-                    Text("how should it sound?").font(KiviTheme.medium(17)).padding(.bottom, 14)
+                    Text("how should it sound?").font(KiviType.title).padding(.bottom, KiviSpace.s16)
                     if appName != nil {
                         Button {
                             style.usesGroupTone = true
                             style.mode = styles.first { $0.id == style.id }?.mode ?? style.mode
                         } label: {
                             Label("use group tone", systemImage: style.usesGroupTone == true ? "checkmark.circle.fill" : "circle")
-                        }.buttonStyle(KiviButton()).accessibilityAddTraits(style.usesGroupTone == true ? .isSelected : []).padding(.bottom, 12)
+                        }.buttonStyle(KiviButton(.row)).accessibilityAddTraits(style.usesGroupTone == true ? .isSelected : []).padding(.bottom, KiviSpace.s12)
                     }
-                    HStack(spacing: 8) {
+                    KiviChoiceGroup {
                         ForEach(modes) { mode in
                             Button { style.mode = mode.name; if appName != nil { style.usesGroupTone = false } } label: {
                                 Text(mode.name).frame(maxWidth: .infinity)
-                            }.buttonStyle(KiviButton(primary: selectedMode == mode.name))
+                            }.buttonStyle(KiviChoiceStyle(selected: selectedMode == mode.name))
                                 .accessibilityAddTraits(selectedMode == mode.name ? .isSelected : [])
                         }
                     }
                     Text(modes.first(where: { $0.name == selectedMode })?.description ?? "")
-                        .font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).padding(.top, 12)
-                    VStack(alignment: .leading, spacing: 16) {
+                        .font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.top, KiviSpace.s12)
+                    VStack(alignment: .leading, spacing: KiviSpace.s16) {
                         Text("example").font(KiviTheme.mono(11)).foregroundStyle(KiviTheme.muted)
                         Text(modes.first(where: { $0.name == selectedMode })?.example ?? "")
-                            .font(KiviTheme.body(18)).lineSpacing(6).fixedSize(horizontal: false, vertical: true)
-                    }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(KiviTheme.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10)).padding(.top, 24)
+                            .font(KiviType.titleRegular).lineSpacing(6).fixedSize(horizontal: false, vertical: true)
+                    }.padding(KiviSpace.s24).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(KiviTheme.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10)).padding(.top, KiviSpace.s24)
                     Button { showRules.toggle() } label: {
                         HStack { Text("custom instructions"); Spacer(); Image(systemName: showRules ? "chevron.up" : "chevron.down") }
-                    }.buttonStyle(KiviButton()).padding(.top, 24)
+                    }.buttonStyle(KiviButton()).padding(.top, KiviSpace.s24)
                         .accessibilityValue(showRules ? "expanded" : "collapsed")
                     if showRules {
                     ZStack(alignment: .topLeading) {
-                        if style.rules.isEmpty { Text(rulesHint).font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted.opacity(0.7)).lineSpacing(6).padding(13).allowsHitTesting(false) }
-                        TextEditor(text: $style.rules).accessibilityLabel("custom instructions").font(KiviTheme.body(14)).scrollContentBackground(.hidden).padding(7).background(.clear)
-                    }.frame(height: 118).background(KiviTheme.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 7)).overlay(RoundedRectangle(cornerRadius: 7).stroke(KiviTheme.line)).padding(.top, 14)
+                        if style.rules.isEmpty { Text(rulesHint).font(KiviType.body).foregroundStyle(KiviTheme.muted.opacity(0.7)).lineSpacing(6).padding(KiviSpace.s12).allowsHitTesting(false) }
+                        TextEditor(text: $style.rules).accessibilityLabel("custom instructions").font(KiviType.body).scrollContentBackground(.hidden).padding(KiviSpace.s8).background(.clear)
+                    }.frame(height: 118).background(KiviTheme.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 7)).overlay(RoundedRectangle(cornerRadius: 7).stroke(KiviTheme.line)).padding(.top, KiviSpace.s16)
                     }
-                    HStack { Spacer(); Button("save style") { style.mode = selectedMode; style.name = style.name.trimmingCharacters(in: .whitespacesAndNewlines); onSave(style); savedStyle = style }.buttonStyle(KiviButton(primary: true)).disabled(!hasChanges || invalidName) }.padding(.top, 12)
-                    if invalidName { Text("Use a unique group name, up to 60 characters.").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted).padding(.top, 8) }
+                    HStack { Spacer(); Button("save style") { style.mode = selectedMode; style.name = style.name.trimmingCharacters(in: .whitespacesAndNewlines); onSave(style); savedStyle = style }.buttonStyle(KiviButton(primary: true)).disabled(!hasChanges || invalidName) }.padding(.top, KiviSpace.s12)
+                    if invalidName { Text("Use a unique group name, up to 60 characters.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted).padding(.top, KiviSpace.s8) }
                     if appName == nil {
-                        drawerSection("apps").padding(.top, 28).padding(.bottom, 10)
+                        drawerSection("apps").padding(.top, KiviSpace.s32).padding(.bottom, KiviSpace.s12)
                         VStack(spacing: 0) {
                             ForEach(apps, id: \.self) { app in
                                 Button { onOpenApp(app) } label: {
-                                    HStack(spacing: 11) { AppGlyph(name: app, size: 18); Text(app).font(KiviTheme.body(16)); Text(overrideApps.contains(app) ? "custom rules" : "app rules").font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted); Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(KiviTheme.muted); Spacer() }.padding(.horizontal, 14).frame(height: 44).contentShape(Rectangle())
+                                    HStack(spacing: KiviSpace.s12) { AppGlyph(name: app, size: 18); Text(app).font(KiviType.callout); Text(overrideApps.contains(app) ? "custom rules" : "app rules").font(KiviType.caption).foregroundStyle(KiviTheme.muted); Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(KiviTheme.muted); Spacer() }.padding(.horizontal, KiviSpace.s16).frame(height: 44).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                                 Rectangle().fill(KiviTheme.line).frame(height: 1)
                             }
                             Button { showAppPicker = true } label: {
-                                Label("add app", systemImage: "plus").font(KiviTheme.body(15)).foregroundStyle(KiviTheme.green).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).frame(height: 44)
+                                Label("add app", systemImage: "plus").font(KiviType.callout).foregroundStyle(KiviTheme.green).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, KiviSpace.s16).frame(height: 44)
                             }.buttonStyle(.plain).popover(isPresented: $showAppPicker, arrowEdge: .trailing) {
                                 AppAssignmentPopover(assignedApps: apps, onClose: { showAppPicker = false }) { app in
                                     style.apps = (apps + [app]).joined(separator: ", "); showAppPicker = false
@@ -549,20 +563,20 @@ private struct StyleDetail: View {
                         }.background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.line))
                         if style.id != "other" {
                             if confirmDelete {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Text("Delete this group? Its apps will move to other apps. App-specific rules will be kept.").font(KiviTheme.body(14))
+                                VStack(alignment: .leading, spacing: KiviSpace.s12) {
+                                    Text("Delete this group? Its apps will move to other apps. App-specific rules will be kept.").font(KiviType.body)
                                     HStack {
-                                        Button("cancel") { confirmDelete = false }.buttonStyle(KiviButton())
-                                        Button("delete group", action: onDelete).buttonStyle(KiviButton())
+                                        Button("cancel") { confirmDelete = false }.buttonStyle(KiviButton(.quiet))
+                                        Button("delete group", action: onDelete).buttonStyle(KiviButton(.destructive))
                                     }
-                                }.padding(.top, 24)
+                                }.padding(.top, KiviSpace.s24)
                             } else {
-                                Button("delete group") { confirmDelete = true }.buttonStyle(KiviButton()).padding(.top, 24)
+                                Button("delete group") { confirmDelete = true }.buttonStyle(KiviButton(.quiet, size: .small)).padding(.top, KiviSpace.s24)
                             }
                         }
                     }
 
-                }.padding(24)
+                }.padding(KiviSpace.s24)
             }
         }
         .background {
@@ -586,7 +600,7 @@ private struct StyleDetail: View {
     }
     private var categoryIcon: String { "person.2" }
     private func drawerSection(_ title: String) -> some View {
-        HStack(spacing: 12) { Text(title).font(KiviTheme.medium(14)); Rectangle().fill(KiviTheme.line).frame(height: 1) }
+        HStack(spacing: KiviSpace.s12) { Text(title).font(KiviType.bodyStrong); Rectangle().fill(KiviTheme.line).frame(height: 1) }
     }
 }
 
@@ -600,28 +614,28 @@ private struct AppAssignmentPopover: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
+            HStack(spacing: KiviSpace.s8) {
                 Image(systemName: "app.dashed").font(.system(size: 17))
-                Text("add an app").font(KiviTheme.medium(16))
+                Text("add an app").font(KiviType.calloutStrong)
                 Spacer()
                 Button(action: onClose) { Image(systemName: "xmark.circle.fill").font(.system(size: 18)).foregroundStyle(KiviTheme.muted) }.buttonStyle(.plain).accessibilityLabel("close apps")
-            }.padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
-            HStack(spacing: 8) { Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(KiviTheme.muted); TextField("search running apps", text: $search).textFieldStyle(.plain).font(KiviTheme.body(14)) }.padding(.horizontal, 10).frame(height: 34).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 7)).overlay(RoundedRectangle(cornerRadius: 7).stroke(KiviTheme.line)).padding(.horizontal, 16).padding(.bottom, 10)
+            }.padding(.horizontal, KiviSpace.s20).padding(.top, KiviSpace.s20).padding(.bottom, KiviSpace.s16)
+            HStack(spacing: KiviSpace.s8) { Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(KiviTheme.muted); TextField("search running apps", text: $search).textFieldStyle(.plain).font(KiviType.body) }.padding(.horizontal, KiviSpace.s12).frame(height: 34).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 7)).overlay(RoundedRectangle(cornerRadius: 7).stroke(KiviTheme.line)).padding(.horizontal, KiviSpace.s16).padding(.bottom, KiviSpace.s12)
             ScrollView {
                 VStack(spacing: 0) {
                     if apps.filter({ search.isEmpty || $0.localizedCaseInsensitiveContains(search) }).isEmpty {
-                        Text("No running apps found. Browse applications below.").font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).padding(20)
+                        Text("No running apps found. Browse applications below.").font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(KiviSpace.s20)
                     }
                     ForEach(apps.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { app in
                         let assigned = assignedApps.contains(app)
                         Button { onSelect(app) } label: {
-                            HStack(spacing: 11) { AppGlyph(name: app, size: 22); Text(app).font(KiviTheme.body(16)); Spacer(); Image(systemName: assigned ? "checkmark.circle.fill" : "plus.circle").font(.system(size: 17)).foregroundStyle(assigned ? KiviTheme.green : KiviTheme.muted) }.frame(height: 42).contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(assigned).padding(.horizontal, 20)
+                            HStack(spacing: KiviSpace.s12) { AppGlyph(name: app, size: 22); Text(app).font(KiviType.callout); Spacer(); Image(systemName: assigned ? "checkmark.circle.fill" : "plus.circle").font(.system(size: 17)).foregroundStyle(assigned ? KiviTheme.green : KiviTheme.muted) }.frame(height: 42).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(assigned).padding(.horizontal, KiviSpace.s20)
                     }
                 }
             }
             Divider().overlay(KiviTheme.line)
-            Button(action: browseApplications) { Label("browse applications…", systemImage: "folder").font(KiviTheme.body(14)).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).frame(height: 49) }.buttonStyle(.plain)
+            Button(action: browseApplications) { Label("browse applications…", systemImage: "folder").font(KiviType.body).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, KiviSpace.s20).frame(height: 49) }.buttonStyle(.plain)
         }.frame(width: 380, height: 460).foregroundStyle(KiviTheme.ink).background(KiviBackground()).clipShape(RoundedRectangle(cornerRadius: 18)).onExitCommand(perform: onClose)
     }
     private func browseApplications() {

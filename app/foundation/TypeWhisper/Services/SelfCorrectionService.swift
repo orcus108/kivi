@@ -28,12 +28,6 @@ final class SelfCorrectionService: Sendable {
     static let credentialURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Intent/gemini-api-key")
 
-    static func geminiKey() -> String? {
-        guard let key = try? String(contentsOf: credentialURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
-        return key
-    }
-
     static func saveGeminiKey(_ key: String, useGroq: Bool = false) throws {
         let credentialURL = useGroq ? Self.credentialURL.deletingLastPathComponent().appendingPathComponent("groq-api-key") : Self.credentialURL
         let directory = credentialURL.deletingLastPathComponent()

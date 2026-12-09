@@ -57,8 +57,8 @@ enum KiviTalkHistoryError: LocalizedError {
             case .applying:
                 records[index].state = current == records[index].after ? .saved : current == records[index].before ? .notSaved : .needsReview
             case .undoing:
-                if current == (records[index].undoSource != nil ? records[index].undoTarget : records[index].before) { records[index].state = records[index].removing == true ? .removed : .undone }
-                else if current == (records[index].undoSource ?? records[index].after) { records[index].state = .saved; records[index].undoneAt = nil }
+                if current == (records[index].removing != nil ? records[index].undoTarget : records[index].before) { records[index].state = records[index].removing == true ? .removed : .undone }
+                else if current == (records[index].removing != nil ? records[index].undoSource : records[index].after) { records[index].state = .saved; records[index].undoneAt = nil }
                 else { records[index].state = .needsReview }
             default: break
             }

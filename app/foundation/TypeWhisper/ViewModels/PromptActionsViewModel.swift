@@ -219,14 +219,6 @@ class PromptActionsViewModel: ObservableObject {
         promptActionService.availablePresets
     }
 
-    func importPreset(_ preset: PromptAction) {
-        promptActionService.addPreset(preset)
-    }
-
-    func loadPresets() {
-        promptActionService.seedPresetsIfNeeded()
-    }
-
     func clearError() {
         error = nil
     }
@@ -262,26 +254,6 @@ class PromptActionsViewModel: ObservableObject {
         SettingsNavigationCoordinator.shared.navigate(to: .profiles)
     }
 
-    func openRule(_ profile: Profile) {
-        if let promptActionId = profile.promptActionId {
-            ProfilesViewModel.shared.focusRules(usingPromptActionId: promptActionId)
-        } else {
-            ProfilesViewModel.shared.clearPromptRuleFocus()
-        }
-        ProfilesViewModel.shared.prepareEditProfile(profile)
-        SettingsNavigationCoordinator.shared.navigate(to: .profiles)
-    }
-
-    func createRule(for action: PromptAction) {
-        pendingRuleAssignmentPromptId = nil
-        ProfilesViewModel.shared.prepareNewProfile(prefilledPromptActionId: action.id.uuidString)
-        SettingsNavigationCoordinator.shared.navigate(to: .profiles)
-    }
-
-    func dismissRuleAssignmentCallout() {
-        pendingRuleAssignmentPromptId = nil
-    }
-
     func setWizardGoal(_ goal: PromptWizardGoal) {
         let previousIcon = wizardDraft.goal.defaultIcon
         wizardDraft.goal = goal
@@ -312,23 +284,6 @@ class PromptActionsViewModel: ObservableObject {
         }
     }
 
-    func starterPresets(for goal: PromptWizardGoal) -> [PromptAction] {
-        PromptAction.presets.filter { preset in
-            PromptWizardInferenceService.infer(from: preset).goal == goal
-        }
-    }
-
-    func applyPresetStarter(_ preset: PromptAction) {
-        manualPromptOverride = false
-        editNameManuallyEdited = false
-        wizardDraft = PromptWizardInferenceService.infer(from: preset)
-        if wizardDraft.temperatureValue == nil {
-            wizardDraft.temperatureValue = defaultTemperatureValue(for: wizardDraft.providerId ?? promptProcessingService.selectedProviderId)
-        }
-        syncEditorFieldsFromWizardDraft(resetName: true)
-        editPrompt = preset.prompt
-    }
-
     func updateWizardDraft(_ mutate: (inout PromptWizardDraft) -> Void) {
         mutate(&wizardDraft)
         syncEditorFieldsFromWizardDraft(resetName: false)
@@ -342,68 +297,9 @@ class PromptActionsViewModel: ObservableObject {
         editNameManuallyEdited = true
     }
 
-    func setWizardIcon(_ icon: String) {
-        wizardDraft.icon = icon
-        editIcon = icon
-    }
-
     func setWizardEnabled(_ isEnabled: Bool) {
         wizardDraft.isEnabled = isEnabled
         editIsEnabled = isEnabled
-    }
-
-    func setWizardProviderOverride(_ providerId: String?) {
-        updateWizardDraft { draft in
-            draft.providerId = providerId
-
-            if let providerId {
-                let models = promptProcessingService.modelsForProvider(providerId)
-                if !draft.cloudModel.isEmpty, models.contains(where: { $0.id == draft.cloudModel }) {
-                    draft.cloudModel = draft.cloudModel
-                } else {
-                    draft.cloudModel = models.first?.id ?? ""
-                }
-            } else {
-                draft.cloudModel = ""
-            }
-
-            let effectiveProviderId = providerId ?? promptProcessingService.selectedProviderId
-            let defaultValue = defaultTemperatureValue(for: effectiveProviderId)
-            let range = supportedTemperatureRange(for: effectiveProviderId)
-            let currentValue = draft.temperatureValue ?? defaultValue
-            draft.temperatureValue = min(max(currentValue, range.lowerBound), range.upperBound)
-        }
-    }
-
-    func setWizardCloudModel(_ cloudModel: String) {
-        updateWizardDraft { draft in
-            draft.cloudModel = cloudModel
-        }
-    }
-
-    func setWizardTemperatureMode(_ mode: PluginLLMTemperatureMode) {
-        updateWizardDraft { draft in
-            draft.temperatureMode = mode
-
-            let effectiveProviderId = draft.providerId ?? promptProcessingService.selectedProviderId
-            let defaultValue = defaultTemperatureValue(for: effectiveProviderId)
-            let range = supportedTemperatureRange(for: effectiveProviderId)
-            let currentValue = draft.temperatureValue ?? defaultValue
-            draft.temperatureValue = min(max(currentValue, range.lowerBound), range.upperBound)
-        }
-    }
-
-    func setWizardTemperatureValue(_ value: Double) {
-        updateWizardDraft { draft in
-            let effectiveProviderId = draft.providerId ?? promptProcessingService.selectedProviderId
-            let range = supportedTemperatureRange(for: effectiveProviderId)
-            draft.temperatureValue = min(max(value, range.lowerBound), range.upperBound)
-        }
-    }
-
-    func setWizardTargetActionPluginId(_ pluginId: String?) {
-        wizardDraft.targetActionPluginId = pluginId
-        editTargetActionPluginId = pluginId
     }
 
     func updateManualPrompt(_ prompt: String) {
@@ -414,16 +310,6 @@ class PromptActionsViewModel: ObservableObject {
     func regeneratePromptFromWizardSelections() {
         manualPromptOverride = false
         editPrompt = PromptWizardComposer.compose(from: wizardDraft)
-    }
-
-    func goToNextWizardStep() {
-        guard let next = PromptWizardStep(rawValue: wizardStep.rawValue + 1) else { return }
-        wizardStep = next
-    }
-
-    func goToPreviousWizardStep() {
-        guard let previous = PromptWizardStep(rawValue: wizardStep.rawValue - 1) else { return }
-        wizardStep = previous
     }
 
     var canAdvanceFromCurrentWizardStep: Bool {
@@ -441,25 +327,11 @@ class PromptActionsViewModel: ObservableObject {
         }
     }
 
-    func clampTemperatureValueForEffectiveProvider() {
-        let range = supportedTemperatureRange(
-            for: editProviderId ?? promptProcessingService.selectedProviderId
-        )
-        editTemperatureValue = min(max(editTemperatureValue, range.lowerBound), range.upperBound)
-    }
-
     /// The local MLX LLM plugin and its predecessor, the Gemma 4 plugin.
     static let localMLXProviderIds: Set<String> = ["Local LLM (MLX)", "Gemma 4 (MLX)"]
 
     static func isLocalMLXProvider(_ providerId: String?) -> Bool {
         providerId.map(localMLXProviderIds.contains) ?? false
-    }
-
-    func supportedTemperatureRange(for providerId: String?) -> ClosedRange<Double> {
-        guard Self.isLocalMLXProvider(providerId) else {
-            return 0.0...2.0
-        }
-        return 0.0...1.0
     }
 
     func defaultTemperatureValue(for providerId: String?) -> Double {

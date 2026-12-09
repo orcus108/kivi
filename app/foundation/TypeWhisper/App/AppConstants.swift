@@ -11,66 +11,6 @@ enum AppConstants {
         #endif
     }()
 
-    static let isScreenshotAutomation: Bool = {
-        #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("--store-screenshots")
-        #else
-        false
-        #endif
-    }()
-
-    static let screenshotState: String? = {
-        guard isScreenshotAutomation else { return nil }
-        return screenshotArgumentValue(after: "--screenshot-state")
-    }()
-
-    static let screenshotPluginId: String? = {
-        guard isScreenshotAutomation else { return nil }
-        return screenshotArgumentValue(after: "--screenshot-plugin-id")
-    }()
-
-    static let screenshotPluginWindowSize: CGSize? = {
-        guard isScreenshotAutomation,
-              let widthValue = screenshotArgumentValue(after: "--screenshot-window-width"),
-              let heightValue = screenshotArgumentValue(after: "--screenshot-window-height"),
-              let width = Double(widthValue), width > 0,
-              let height = Double(heightValue), height > 0 else { return nil }
-        return CGSize(width: width, height: height)
-    }()
-
-    static let screenshotReadyFileURL: URL? = {
-        guard isScreenshotAutomation,
-              let path = screenshotArgumentValue(after: "--screenshot-ready-file"),
-              path.hasPrefix("/") else { return nil }
-        return URL(fileURLWithPath: path)
-    }()
-
-    static let screenshotScrollCommandFileURL: URL? = {
-        guard isScreenshotAutomation,
-              let path = screenshotArgumentValue(after: "--screenshot-scroll-command-file"),
-              path.hasPrefix("/") else { return nil }
-        return URL(fileURLWithPath: path)
-    }()
-
-    #if DEBUG
-    static let screenshotFixtureReferenceDate: Date = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
-        return calendar.date(
-            from: DateComponents(year: 2026, month: 8, day: 18, hour: 12)
-        ) ?? Date(timeIntervalSince1970: 0)
-    }()
-    #endif
-
-    private static func screenshotArgumentValue(after name: String) -> String? {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else {
-            return nil
-        }
-        let value = arguments[index + 1].trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value
-    }
-
     enum ReleaseChannel: String, CaseIterable {
         case stable
         case releaseCandidate = "release-candidate"
@@ -135,9 +75,6 @@ enum AppConstants {
     }()
 
     static let keychainServicePrefix: String = {
-        if isScreenshotAutomation {
-            return "com.typewhisper.mac.screenshots.apikey."
-        }
         #if DEBUG
         return "dev.vedant.kivi-combined.dev.apikey."
         #else
@@ -146,19 +83,14 @@ enum AppConstants {
     }()
 
     static let premiumAccountKeychainService = (Bundle.main.bundleIdentifier == "dev.vedant.kivi-combined" ? "dev.vedant.kivi-combined.premium-account" : resolvePremiumAccountKeychainService(
-        isScreenshotAutomation: isScreenshotAutomation,
         isRunningTests: isRunningTests,
         isDevelopment: isDevelopment
     ))
 
     static func resolvePremiumAccountKeychainService(
-        isScreenshotAutomation: Bool,
         isRunningTests: Bool,
         isDevelopment: Bool
     ) -> String {
-        if isScreenshotAutomation {
-            return "com.typewhisper.mac.screenshots.premium-account"
-        }
         if isRunningTests {
             return "com.typewhisper.mac.tests.premium-account"
         }
@@ -174,45 +106,8 @@ enum AppConstants {
         if let override = testAppSupportDirectoryOverride {
             return override
         }
-        if isScreenshotAutomation {
-            return screenshotAppSupportDirectory
-        }
         if let path = Bundle.main.object(forInfoDictionaryKey: "KiviCombinedDataDirectory") as? String { return URL(fileURLWithPath: path, isDirectory: true) }
         return defaultAppSupportDirectory
-    }
-
-    private static let screenshotAppSupportDirectory: URL =
-        resolveScreenshotAppSupportDirectory(
-            override: screenshotArgumentValue(after: "--screenshot-app-support"),
-            temporaryDirectory: FileManager.default.temporaryDirectory,
-            processIdentifier: ProcessInfo.processInfo.processIdentifier
-        )
-
-    static func resolveScreenshotAppSupportDirectory(
-        override: String?,
-        temporaryDirectory: URL,
-        processIdentifier: Int32
-    ) -> URL {
-        let fallback = temporaryDirectory
-            .appendingPathComponent(
-                "TypeWhisper-Screenshots-\(processIdentifier)",
-                isDirectory: true
-            )
-
-        guard let override, override.hasPrefix("/") else { return fallback }
-
-        let temporaryRoot = temporaryDirectory
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-        let candidate = URL(fileURLWithPath: override, isDirectory: true)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL
-        let temporaryPrefix = temporaryRoot.path.hasSuffix("/")
-            ? temporaryRoot.path
-            : temporaryRoot.path + "/"
-
-        guard candidate.path.hasPrefix(temporaryPrefix) else { return fallback }
-        return candidate
     }
 
     static let defaultAppSupportDirectory: URL = {
@@ -287,10 +182,6 @@ enum AppConstants {
     }()
 
     static let isRunningTests: Bool = {
-        if isScreenshotAutomation {
-            return false
-        }
-
         let environment = ProcessInfo.processInfo.environment
         if environment["XCTestConfigurationFilePath"] != nil ||
             environment["XCTestBundlePath"] != nil ||
@@ -386,11 +277,6 @@ enum AppConstants {
         static var teamContactURL: URL {
             URL(string: "\(rootURL)/\(localeSegment)/business/") ?? licensingEmailURL
         }
-    }
-
-    enum IOSCompanion {
-        static let appStoreURL = URL(string: "https://apps.apple.com/app/id6759319267")!
-        static let promoCampaignIdentifier = "ios-app-store-launch-2026-09"
     }
 
     // MARK: - Discord Claim Service

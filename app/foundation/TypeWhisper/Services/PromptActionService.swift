@@ -63,43 +63,6 @@ class PromptActionService: ObservableObject {
         return PromptAction.presets.filter { !existingNames.contains($0.name) }
     }
 
-    func seedPresetsIfNeeded() {
-        guard let context = modelContext else { return }
-
-        let newPresets = availablePresets
-        guard !newPresets.isEmpty else { return }
-
-        let isInitialSeed = promptActions.isEmpty
-        let nextSortOrder = (promptActions.map(\.sortOrder).max() ?? -1) + 1
-
-        for (offset, preset) in newPresets.enumerated() {
-            if isInitialSeed {
-                context.insert(preset)
-            } else {
-                let newAction = PromptAction(
-                    name: preset.name,
-                    prompt: preset.prompt,
-                    icon: preset.icon,
-                    isPreset: true,
-                    sortOrder: nextSortOrder + offset,
-                    providerType: preset.providerType,
-                    cloudModel: preset.cloudModel,
-                    temperatureModeRaw: preset.temperatureModeRaw,
-                    temperatureValue: preset.temperatureValue,
-                    targetActionPluginId: preset.targetActionPluginId
-                )
-                context.insert(newAction)
-            }
-        }
-
-        do {
-            try context.save()
-            loadActions()
-        } catch {
-            logger.error("Failed to seed presets: \(error.localizedDescription)")
-        }
-    }
-
     func addPreset(_ preset: PromptAction) {
         guard let context = modelContext else { return }
 

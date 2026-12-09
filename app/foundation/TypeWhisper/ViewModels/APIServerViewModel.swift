@@ -95,13 +95,6 @@ final class APIServerViewModel: ObservableObject {
         httpServer.stopAndCancelActiveRequests()
     }
 
-    func restartIfNeeded() {
-        if isEnabled {
-            stopServer()
-            startServer()
-        }
-    }
-
     // MARK: - Discovery Files
 
     private static var portFileURL: URL {

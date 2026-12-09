@@ -636,13 +636,6 @@ final class TranslationService: ObservableObject {
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }()
 
-    /// Tries to normalize language inputs like "de-DE", "german", "deutsch"
-    /// to a BCP-47-like identifier accepted by Translation.framework.
-    nonisolated static func makeLanguage(from rawIdentifier: String?) -> Locale.Language? {
-        guard let id = normalizeLanguageIdentifier(rawIdentifier) else { return nil }
-        return Locale.Language(identifier: id)
-    }
-
     nonisolated static func normalizedLanguageIdentifier(from rawIdentifier: String?) -> String? {
         normalizeLanguageIdentifier(rawIdentifier)
     }

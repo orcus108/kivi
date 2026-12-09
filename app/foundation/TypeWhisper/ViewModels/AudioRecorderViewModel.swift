@@ -1601,11 +1601,6 @@ final class AudioRecorderViewModel: ObservableObject {
         )
     }
 
-    private func loadTranscript(for audioURL: URL) -> String? {
-        let txtURL = transcriptURL(for: audioURL)
-        return try? String(contentsOf: txtURL, encoding: .utf8)
-    }
-
     private func saveTranscriptOutcome(
         _ text: String,
         for audioURL: URL,

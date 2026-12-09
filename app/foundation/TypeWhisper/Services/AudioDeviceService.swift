@@ -1258,10 +1258,6 @@ final class AudioDeviceService: ObservableObject, @unchecked Sendable {
 
     // MARK: - CoreAudio Device Enumeration
 
-    static func hasAvailableInputDevice() -> Bool {
-        !availableInputDevices().isEmpty
-    }
-
     static func isInputDeviceAvailable(_ deviceID: AudioDeviceID) -> Bool {
         guard inputChannelCount(for: deviceID) > 0 else { return false }
 
@@ -1275,8 +1271,6 @@ final class AudioDeviceService: ObservableObject, @unchecked Sendable {
 
         return true
     }
-
-
 
     private func listInputDevices() -> [AudioInputDevice] {
         Self.availableInputDevices()
@@ -1603,10 +1597,6 @@ final class AudioDeviceService: ObservableObject, @unchecked Sendable {
             || transportType == kAudioDeviceTransportTypeBluetoothLE
     }
 
-    static func isBuiltInTransportType(_ transportType: UInt32) -> Bool {
-        transportType == kAudioDeviceTransportTypeBuiltIn
-    }
-
     /// Stable UID Apple assigns to the internal microphone. This is the routing
     /// identity: the device the hardware physically mutes when the lid closes.
     static let internalMicrophoneDeviceUID = "BuiltInMicrophoneDevice"
@@ -1871,11 +1861,6 @@ final class AudioDeviceService: ObservableObject, @unchecked Sendable {
             device.compatibility = compatibilityCache[device.uid] ?? device.compatibility
             return device
         }
-    }
-
-    func markSelectedDeviceCompatibility(_ compatibility: AudioInputDeviceCompatibility) {
-        guard let selectedDeviceUID else { return }
-        markInputDeviceCompatibility(compatibility, uid: selectedDeviceUID)
     }
 
     func markRecordingInputSelectionCompatibility(

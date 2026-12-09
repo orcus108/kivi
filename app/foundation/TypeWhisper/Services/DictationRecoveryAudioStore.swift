@@ -298,13 +298,6 @@ final class DictationRecoveryAudioStore: @unchecked Sendable {
         }
     }
 
-    func discardLatestRecovery() {
-        queue.sync {
-            guard let latestRecoveryURL = storedRecoveryURLs().first else { return }
-            removeItemIfExists(at: latestRecoveryURL)
-        }
-    }
-
     func discardRecovery(at url: URL) {
         queue.sync {
             guard isStoredRecoveryFile(url) else { return }

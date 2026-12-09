@@ -1008,10 +1008,6 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
         setupMonitor()
     }
 
-    func isHotkeyAssignedToProfile(_: UnifiedHotkey, excludingProfileId _: UUID?) -> UUID? {
-        return nil
-    }
-
     func isHotkeyAssignedToWorkflow(_ hotkey: UnifiedHotkey, excludingWorkflowId: UUID?) -> UUID? {
         for (id, states) in workflowSlots where id != excludingWorkflowId {
             for state in states {

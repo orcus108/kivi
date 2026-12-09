@@ -5,7 +5,6 @@ final class AppFormatterServiceTests: XCTestCase {
     func testPremiumAccountKeychainServiceSeparatesRuntimeEnvironments() {
         XCTAssertEqual(
             AppConstants.resolvePremiumAccountKeychainService(
-                isScreenshotAutomation: false,
                 isRunningTests: false,
                 isDevelopment: false
             ),
@@ -13,7 +12,6 @@ final class AppFormatterServiceTests: XCTestCase {
         )
         XCTAssertEqual(
             AppConstants.resolvePremiumAccountKeychainService(
-                isScreenshotAutomation: false,
                 isRunningTests: false,
                 isDevelopment: true
             ),
@@ -21,19 +19,10 @@ final class AppFormatterServiceTests: XCTestCase {
         )
         XCTAssertEqual(
             AppConstants.resolvePremiumAccountKeychainService(
-                isScreenshotAutomation: false,
                 isRunningTests: true,
                 isDevelopment: true
             ),
             "com.typewhisper.mac.tests.premium-account"
-        )
-        XCTAssertEqual(
-            AppConstants.resolvePremiumAccountKeychainService(
-                isScreenshotAutomation: true,
-                isRunningTests: true,
-                isDevelopment: true
-            ),
-            "com.typewhisper.mac.screenshots.premium-account"
         )
     }
 

@@ -33,33 +33,7 @@ struct SettingsView: View {
     @ObservedObject private var pluginManager = PluginManager.shared
 
     init(initialTab: SettingsTab? = nil) {
-        _selectedTab = State(initialValue: initialTab ?? Self.initialScreenshotTab)
-    }
-
-    private static var initialScreenshotTab: SettingsTab {
-        guard AppConstants.isScreenshotAutomation else { return .home }
-
-        switch AppConstants.screenshotState {
-        case "general": return .general
-        case "indicator-settings", "appearance": return .appearance
-        case "indicator": return .home
-        case "recording": return .dictation
-        case "recovery": return .dictationRecovery
-        case "hotkeys": return .hotkeys
-        case "file-transcription": return .fileTranscription
-        case "recorder": return .recorder
-        case "history": return .history
-        case "statistics": return .statistics
-        case "dictionary", "dictionary-term-packs": return .dictionary
-        case "snippets": return .snippets
-        case "workflows": return .workflows
-        case "premium": return .premium
-        case "plugins", "integrations-available", "integrations-local": return .integrations
-        case "advanced": return .advanced
-        case "license": return .license
-        case "about": return .about
-        default: return .home
-        }
+        _selectedTab = State(initialValue: initialTab ?? .home)
     }
 
     private var destinations: [SettingsDestination] {
@@ -221,15 +195,7 @@ struct SettingsView: View {
     private func settingsDetail(for tab: SettingsTab) -> some View {
         switch tab {
         case .home:
-            #if DEBUG
-            if AppConstants.screenshotState == "indicator" {
-                ScreenshotIndicatorShowcaseView()
-            } else {
-                HomeSettingsView()
-            }
-            #else
             HomeSettingsView()
-            #endif
         case .general:
             GeneralSettingsView()
         case .appearance:
@@ -570,18 +536,6 @@ private func settingsDestination(_ destinations: [SettingsDestination], _ tab: S
 
 private func settingsDestinationIfAvailable(_ destinations: [SettingsDestination], _ tab: SettingsTab) -> SettingsDestination? {
     destinations.first(where: { $0.tab == tab })
-}
-
-private func settingsTitle(_ destinations: [SettingsDestination], _ tab: SettingsTab) -> String {
-    settingsDestination(destinations, tab).title
-}
-
-private func settingsSystemImage(_ destinations: [SettingsDestination], _ tab: SettingsTab) -> String {
-    settingsDestination(destinations, tab).systemImage
-}
-
-private func settingsBadge(_ destinations: [SettingsDestination], _ tab: SettingsTab) -> Int? {
-    settingsDestination(destinations, tab).badge
 }
 
 private func settingsDestinationSections(_ destinations: [SettingsDestination]) -> [SettingsDestinationSection] {

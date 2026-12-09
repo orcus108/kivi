@@ -53,22 +53,6 @@ enum TestSupport {
         try FileManager.default.createDirectory(at: deferredCleanupRoot, withIntermediateDirectories: true)
     }
 
-    static func localizedCatalogValue(for key: String, language: String) throws -> String {
-        let localizations = try catalogLocalizations(for: key)
-        let languageEntry = try XCTUnwrap(
-            localizations[language] as? [String: Any],
-            "Missing \(language) localization for key: \(key)"
-        )
-        let stringUnit = try XCTUnwrap(
-            languageEntry["stringUnit"] as? [String: Any],
-            "Missing stringUnit for key: \(key)"
-        )
-        return try XCTUnwrap(
-            stringUnit["value"] as? String,
-            "Missing localized value for key: \(key)"
-        )
-    }
-
     static func localizedCatalogValue(for key: String, preferredLanguages: [String]) throws -> String {
         let localizations = try catalogLocalizations(for: key)
 

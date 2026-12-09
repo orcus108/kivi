@@ -98,7 +98,25 @@ final class StatisticsViewModel: ObservableObject {
         self.usageStatisticsService = usageStatisticsService
 
         setupBindings()
-        refresh()
+        // Computed on demand: only the legacy statistics views read these values, so launch
+        // and every dictation no longer pay for a refresh nobody is looking at.
+    }
+
+    private var observerCount = 0
+    private var isStale = true
+
+    /// Views showing statistics call this on appear; it refreshes stale values at once.
+    func beginObserving() {
+        observerCount += 1
+        if isStale { refresh() }
+    }
+
+    func endObserving() { observerCount = max(0, observerCount - 1) }
+
+    /// Marks values stale; refreshes now only if a view is showing them.
+    func invalidate() {
+        isStale = true
+        if observerCount > 0 { refresh() }
     }
 
     private func setupBindings() {
@@ -116,6 +134,7 @@ final class StatisticsViewModel: ObservableObject {
 
     private func scheduleRefresh() {
         refreshWorkItem?.cancel()
+        guard observerCount > 0 else { isStale = true; return }
         let item = DispatchWorkItem { [weak self] in
             self?.refresh()
         }
@@ -124,6 +143,7 @@ final class StatisticsViewModel: ObservableObject {
     }
 
     func refresh() {
+        isStale = false
         let now = Date()
         let periodDays = daysInSelectedPeriod(now: now)
 

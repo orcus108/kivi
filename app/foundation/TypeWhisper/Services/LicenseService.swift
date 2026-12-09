@@ -310,16 +310,6 @@ final class LicenseService: ObservableObject {
         markWelcomeSheetShown()
     }
 
-    func setUserType(_ type: LicenseUserType) {
-        let mappedIntent: UsageIntent = switch type {
-        case .privateUser:
-            .personalOSS
-        case .business:
-            .workSolo
-        }
-        setUsageIntent(mappedIntent)
-    }
-
     // MARK: - Polar License Key
 
     func activateAnyKey(_ key: String) async -> ActivatedEntitlement? {

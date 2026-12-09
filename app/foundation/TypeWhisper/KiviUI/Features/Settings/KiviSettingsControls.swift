@@ -8,13 +8,13 @@ struct KiviSettingsChoices<Value: Hashable>: View {
     @FocusState private var focused: Value?
 
     var body: some View {
-        HStack(spacing: 8) {
+        KiviChoiceGroup {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 Button { selection = option.0 } label: {
                     Text(option.1).frame(maxWidth: .infinity)
-                }.buttonStyle(KiviButton(primary: selection == option.0))
+                }.buttonStyle(KiviChoiceStyle(selected: selection == option.0))
                     .focused($focused, equals: option.0).focusEffectDisabled()
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused == option.0 ? KiviTheme.green : .clear, lineWidth: 2))
+                    .overlay(RoundedRectangle(cornerRadius: KiviRadius.control - 2, style: .continuous).stroke(focused == option.0 ? KiviTheme.green : .clear, lineWidth: 2))
                     .accessibilityLabel("\(label): \(option.1)")
                     .accessibilityAddTraits(selection == option.0 ? .isSelected : [])
                     .onKeyPress(.leftArrow) { move(-1); return .handled }
@@ -60,15 +60,15 @@ struct KiviMicrophoneChooser: View {
         }).filter { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.title.localizedCaseInsensitiveContains(search.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
             HStack {
-                Text("microphone").font(KiviTheme.medium(17))
+                Text("microphone").font(KiviType.title)
                 Spacer()
                 IconButton(icon: "xmark", label: "close microphone chooser", action: onClose)
             }
-            HStack(spacing: 8) {
+            HStack(spacing: KiviSpace.s8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(KiviTheme.muted)
-                TextField("search microphones", text: $search).textFieldStyle(.plain).font(KiviTheme.body(14))
+                TextField("search microphones", text: $search).textFieldStyle(.plain).font(KiviType.body)
                     .focused($searchFocused)
                     .onExitCommand(perform: onClose)
                     .onKeyPress(.downArrow) {
@@ -76,25 +76,25 @@ struct KiviMicrophoneChooser: View {
                         focusedDevice = first.id
                         return .handled
                     }
-            }.padding(10).background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 7))
+            }.padding(KiviSpace.s12).background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(searchFocused ? KiviTheme.green : KiviTheme.line))
             if choices.isEmpty {
-                Text("no microphones match your search").font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).padding(.vertical, 12)
+                Text("no microphones match your search").font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.vertical, KiviSpace.s12)
             } else {
                 ScrollView {
-                    VStack(spacing: 4) {
+                    VStack(spacing: KiviSpace.s4) {
                         ForEach(choices) { choice in
                             Button {
                                 devices.selectedDeviceUID = choice.uid
                                 onClose()
                             } label: {
-                                HStack(spacing: 10) {
-                                    Text(choice.title).font(KiviTheme.body(14)).multilineTextAlignment(.leading)
+                                HStack(spacing: KiviSpace.s12) {
+                                    Text(choice.title).font(KiviType.body).multilineTextAlignment(.leading)
                                     Spacer(minLength: 8)
                                     if choice.uid == devices.selectedDeviceUID {
                                         Image(systemName: "checkmark").foregroundStyle(KiviTheme.green)
                                     }
-                                }.padding(10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }.padding(KiviSpace.s12).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(KiviSettingsOptionStyle(selected: choice.uid == devices.selectedDeviceUID, focused: focusedDevice == choice.id))
                                 .focused($focusedDevice, equals: choice.id).focusEffectDisabled()
                                 .accessibilityAddTraits(choice.uid == devices.selectedDeviceUID ? .isSelected : [])
@@ -106,9 +106,9 @@ struct KiviMicrophoneChooser: View {
             }
             if devices.inputDevices.isEmpty {
                 Text("no microphones are currently available. reconnect a microphone to see it here.")
-                    .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
+                    .font(KiviType.caption).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(18).frame(width: 310).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
+        }.padding(KiviSpace.s20).frame(width: 310).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
             .onAppear { searchFocused = true }
             .background {
                 Button("cancel microphone chooser", action: onClose).keyboardShortcut(.cancelAction)

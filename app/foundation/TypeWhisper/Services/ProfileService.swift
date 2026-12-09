@@ -107,12 +107,6 @@ final class ProfileService: ObservableObject {
         (profiles.map(\.priority).max() ?? -1) + 1
     }
 
-    func updateProfile(_ profile: Profile) {
-        profile.updatedAt = Date()
-        save()
-        fetchProfiles()
-    }
-
     func deleteProfile(_ profile: Profile) {
         modelContext.delete(profile)
         save()
@@ -124,28 +118,6 @@ final class ProfileService: ObservableObject {
         profile.updatedAt = Date()
         save()
         fetchProfiles()
-    }
-
-    func reorderProfiles(_ orderedProfiles: [Profile]) {
-        let highestPriority = max(orderedProfiles.count - 1, 0)
-
-        for (index, profile) in orderedProfiles.enumerated() {
-            profile.priority = highestPriority - index
-            profile.updatedAt = Date()
-        }
-
-        save()
-        fetchProfiles()
-    }
-
-    func forcedRuleMatch(for profile: Profile) -> RuleMatchResult {
-        RuleMatchResult(
-            profile: profile,
-            kind: .manualOverride,
-            matchedDomain: nil,
-            competingProfileCount: 0,
-            wonByPriority: false
-        )
     }
 
     func matchRule(bundleIdentifier: String?, url: String? = nil) -> RuleMatchResult? {

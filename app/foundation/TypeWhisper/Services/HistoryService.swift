@@ -50,11 +50,13 @@ struct HistoryQuery: Sendable {
 
     /// Whether the query is evaluated by enumerating the complete history instead of a
     /// SQLite page, because device identity and free-text search are matched in memory.
+    /// Date ranges and the Kivi speech/typed filter are exact SQLite predicates, so they
+    /// alone page in SQLite and narrow any enumeration that remains.
     var requiresPostFiltering: Bool {
-        hasSearchText || (kiviSearch && !searchText.isEmpty) || kiviAppName != nil || kiviIsSpeech != nil || endDate != nil
+        hasSearchText || (kiviSearch && !searchText.isEmpty) || kiviAppName != nil
+            || (kiviIsSpeech != nil && collection != .all)
             || originDeviceID != nil
             || appBundleIdentifier != nil
-            || cutoffDate != nil
             || source != nil
     }
 }
@@ -87,15 +89,38 @@ struct HistoryPostFilter {
             return false
         }
         if let endDate = query.endDate, record.timestamp >= endDate { return false }
+        if query.kiviSearch {
+            return Self.matchesKivi(query, rawText: record.rawText, finalText: record.finalText,
+                                    appName: record.appName, engineUsed: record.engineUsed)
+        }
         if let app = query.kiviAppName, (record.appName ?? "writing pad").caseInsensitiveCompare(app) != .orderedSame { return false }
         if let speech = query.kiviIsSpeech, (record.engineUsed != "typed") != speech { return false }
-        if query.kiviSearch {
-            let text = query.searchText
-            return text.isEmpty || record.rawText.localizedCaseInsensitiveContains(text)
-                || record.finalText.localizedCaseInsensitiveContains(text)
-                || (record.appName ?? "writing pad").localizedCaseInsensitiveContains(text)
-        }
         return matchesSearchText(record)
+    }
+
+    /// Kivi's app, speech/typed and raw/final/app text filters. Shared by the SwiftData scan
+    /// and the in-memory index so both select exactly the same records.
+    static func matchesKivi(_ query: HistoryQuery, rawText: String, finalText: String, appName: String?, engineUsed: String) -> Bool {
+        if let app = query.kiviAppName, (appName ?? "writing pad").caseInsensitiveCompare(app) != .orderedSame { return false }
+        if let speech = query.kiviIsSpeech, (engineUsed != "typed") != speech { return false }
+        let text = query.searchText
+        return text.isEmpty || rawText.localizedCaseInsensitiveContains(text)
+            || finalText.localizedCaseInsensitiveContains(text)
+            || (appName ?? "writing pad").localizedCaseInsensitiveContains(text)
+    }
+
+    /// Whether the in-memory Kivi index can answer the query: Kivi's own filters over all
+    /// active History, newest first. Anything else keeps the SwiftData scan.
+    static func indexCanAnswer(_ query: HistoryQuery) -> Bool {
+        query.kiviSearch && query.collection == .all && query.sortOrder == .newest
+            && query.originDeviceID == nil && query.appBundleIdentifier == nil && query.source == nil
+    }
+
+    static func matches(_ entry: KiviHistoryIndexEntry, _ query: HistoryQuery) -> Bool {
+        if let cutoffDate = query.cutoffDate, entry.timestamp < cutoffDate { return false }
+        if let endDate = query.endDate, entry.timestamp >= endDate { return false }
+        return matchesKivi(query, rawText: entry.rawText, finalText: entry.finalText,
+                           appName: entry.appName, engineUsed: entry.engineUsed)
     }
 
     func matchesSearchText(_ record: TranscriptionRecord) -> Bool {
@@ -188,6 +213,8 @@ final class HistoryService: ObservableObject {
 
     private let audioDirectory: URL
     private let backgroundAudioWrites = BackgroundAudioWrites()
+    /// In-memory Kivi search/Insights index; built on first use and patched per save.
+    let kiviIndex: KiviHistoryIndex
 
     init(
         appSupportDirectory: URL = AppConstants.appSupportDirectory,
@@ -215,6 +242,7 @@ final class HistoryService: ObservableObject {
         } catch {
             fatalError("Failed to initialize history store: \(error)")
         }
+        kiviIndex = KiviHistoryIndex(container: modelContainer)
 
         try? purgeExpiredKiviTrash(now: Date())
         migrateWordsCountIfNeeded()
@@ -584,6 +612,27 @@ final class HistoryService: ObservableObject {
         }
         let requestedOffset = max(offset, 0)
         let requestedLimit = max(limit, 0)
+        if HistoryPostFilter.indexCanAnswer(query) {
+            let index = kiviIndex
+            let lookup = Task.detached(priority: .userInitiated) { () throws -> (ids: [UUID], totalCount: Int) in
+                var ids: [UUID] = [], total = 0
+                for entry in try await index.current() where HistoryPostFilter.matches(entry, query) {
+                    if total >= requestedOffset, ids.count < requestedLimit { ids.append(entry.id) }
+                    total += 1
+                }
+                return (ids, total)
+            }
+            let result = await withTaskCancellationHandler { await lookup.result } onCancel: { lookup.cancel() }
+            guard !Task.isCancelled else { return nil }
+            switch result {
+            case .success(let match):
+                return HistoryPage(records: records(withIDs: match.ids), totalCount: match.totalCount, offset: requestedOffset)
+            case .failure(let error):
+                if error is CancellationError { return nil }
+                logger.error("Failed to search the Kivi history index: \(error.localizedDescription)")
+                // Fall through to the SwiftData scan below.
+            }
+        }
         let container = modelContainer
         let scan = Task.detached(priority: .userInitiated) {
             try Self.matchingRecordIDs(
@@ -1196,18 +1245,34 @@ final class HistoryService: ObservableObject {
         let openInboxState = CaptureInboxState.open.rawValue
         let failedProcessingState = RecordingProcessingState.failed.rawValue
 
-        // Keep the common mailbox-only path inside SQLite. The remaining optional filters
-        // are applied during bounded enumeration to avoid one prohibitively large predicate.
+        // Keep the mailbox, date-range and Kivi speech/typed filters inside SQLite; each is
+        // exact. The remaining optional filters are applied during bounded enumeration to
+        // avoid one prohibitively large predicate. Open bounds use distant dates.
+        let lower = query.cutoffDate ?? .distantPast
+        let upper = query.endDate ?? .distantFuture
+        let includeSpeech = query.kiviIsSpeech != false
+        let includeTyped = query.kiviIsSpeech != true
+        let typed = "typed"
         let predicate: Predicate<TranscriptionRecord>
         switch query.collection {
         case .all:
-            predicate = #Predicate { $0.kiviDeletedAt == nil }
+            predicate = #Predicate {
+                $0.kiviDeletedAt == nil && $0.timestamp >= lower && $0.timestamp < upper
+                    && (includeTyped || $0.engineUsed != typed) && (includeSpeech || $0.engineUsed == typed)
+            }
         case .inbox:
-            predicate = #Predicate { $0.kiviDeletedAt == nil && $0.inboxStateRaw == openInboxState }
+            predicate = #Predicate {
+                $0.kiviDeletedAt == nil && $0.inboxStateRaw == openInboxState && $0.timestamp >= lower && $0.timestamp < upper
+            }
         case .withAudio:
-            predicate = #Predicate { $0.kiviDeletedAt == nil && ($0.audioFileName != nil || $0.remoteAudioRelativePath != nil) }
+            predicate = #Predicate {
+                $0.kiviDeletedAt == nil && ($0.audioFileName != nil || $0.remoteAudioRelativePath != nil)
+                    && $0.timestamp >= lower && $0.timestamp < upper
+            }
         case .failed:
-            predicate = #Predicate { $0.kiviDeletedAt == nil && $0.processingStateRaw == failedProcessingState }
+            predicate = #Predicate {
+                $0.kiviDeletedAt == nil && $0.processingStateRaw == failedProcessingState && $0.timestamp >= lower && $0.timestamp < upper
+            }
         }
 
         let sortBy: [SortDescriptor<TranscriptionRecord>]
@@ -1507,28 +1572,38 @@ extension HistoryService {
         }
     }
 
+    /// Home's today banner. Only today's rows are read: SQLite applies the day range, so the
+    /// cost follows today's activity rather than the size of the whole History.
     func kiviSummary(now: Date = Date(), calendar: Calendar = .current) async throws -> KiviHistorySummary {
         let container = modelContainer
         let task = Task.detached(priority: .utility) {
             let context = ModelContext(container)
             var result = KiviHistorySummary()
-            var sources = Set<String>()
             var todaySources: [String: Int] = [:]
             let interval = calendar.dateInterval(of: .day, for: now)!
-            let descriptor = Self.fetchDescriptor(for: HistoryQuery())
+            var query = HistoryQuery()
+            query.cutoffDate = interval.start; query.endDate = interval.end
+            var descriptor = Self.fetchDescriptor(for: query)
+            descriptor.propertiesToFetch = [\.timestamp, \.appName, \.finalText]
             try context.enumerate(descriptor, batchSize: 500) { record in
                 try Task.checkCancellation()
                 let source = record.appName ?? "writing pad"
-                sources.insert(source)
-                if record.timestamp >= interval.start && record.timestamp < interval.end {
-                    result.todayCount += 1
-                    result.todayWords += record.finalText.split(whereSeparator: \.isWhitespace).count
-                    todaySources[source, default: 0] += 1
-                }
+                result.todayCount += 1
+                result.todayWords += record.finalText.split(whereSeparator: \.isWhitespace).count
+                todaySources[source, default: 0] += 1
             }
-            result.sources = sources.sorted()
             result.topSource = todaySources.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.first?.key
             return result
+        }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Every source name in active History, sorted. Read from the Kivi index and kept out
+    /// of the per-dictation summary because no Home surface needs it.
+    func kiviSources() async throws -> [String] {
+        let index = kiviIndex
+        let task = Task.detached(priority: .utility) {
+            Set(try await index.current().map { $0.appName ?? "writing pad" }).sorted()
         }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
@@ -1562,35 +1637,43 @@ extension HistoryService {
 // Speech-only Insights uses retained History, not the mixed legacy usage counters.
 extension HistoryService {
     func kiviInsightDays(calendar: Calendar = .current) async throws -> [KiviInsightDay] {
-        let container = modelContainer
+        let index = kiviIndex
         let scan = Task.detached(priority: .utility) {
-            let context = ModelContext(container)
-            var days: [Date: KiviInsightDay] = [:]
-            try context.enumerate(Self.fetchDescriptor(for: HistoryQuery()), batchSize: 500) { record in
-                try Task.checkCancellation()
-                guard record.engineUsed != "typed", record.source == .mac,
-                      record.processingState == .ready else { return }
-                // Count recognised speech before snippet expansion / rewriting when available.
-                let original = record.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-                let tokens = (original.isEmpty ? record.finalText : original).split(whereSeparator: \.isWhitespace)
-                let words = tokens.count
-                guard words > 0 else { return }
-                let date = calendar.startOfDay(for: record.timestamp)
-                var day = days[date] ?? KiviInsightDay(id: date)
-                day.words += words; day.count += 1
-                if record.durationSeconds.isFinite, record.durationSeconds > 0 {
-                    day.seconds += record.durationSeconds; day.timedCount += 1
-                    day.timedWords += words
-                    day.timedCharacters += tokens.joined(separator: " ").count
-                }
-                let key = UsageStatisticsKeys.appKey(bundleIdentifier: record.appBundleIdentifier, appName: record.appName)
-                let name = record.appName?.trimmingCharacters(in: .whitespacesAndNewlines)
-                var app = day.apps[key] ?? KiviInsightApp(id: key, name: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown app")
-                app.count += 1; app.words += words; day.apps[key] = app
-                days[date] = day
-            }
-            return days.values.sorted { $0.id < $1.id }
+            Self.kiviInsightDays(from: try await index.current(), calendar: calendar)
         }
         return try await withTaskCancellationHandler { try await scan.value } onCancel: { scan.cancel() }
+    }
+
+    /// Spoken Mac takes per day. Entries arrive newest first, so the day interval is looked
+    /// up once per day rather than once per take.
+    nonisolated static func kiviInsightDays(from entries: [KiviHistoryIndexEntry], calendar: Calendar) -> [KiviInsightDay] {
+        var days: [Date: KiviInsightDay] = [:]
+        var currentDay: DateInterval?
+        for entry in entries {
+            guard entry.engineUsed != "typed", entry.sourceRaw == RecordingSource.mac.rawValue,
+                  (RecordingProcessingState(rawValue: entry.processingStateRaw) ?? .ready) == .ready,
+                  entry.spokenWords > 0 else { continue }
+            if currentDay.map({ !($0.start <= entry.timestamp && entry.timestamp < $0.end) }) ?? true {
+                currentDay = calendar.dateInterval(of: .day, for: entry.timestamp)
+            }
+            let date = currentDay?.start ?? calendar.startOfDay(for: entry.timestamp)
+            var day = days[date] ?? KiviInsightDay(id: date)
+            day.words += entry.spokenWords; day.count += 1
+            if entry.durationSeconds.isFinite, entry.durationSeconds > 0 {
+                day.seconds += entry.durationSeconds; day.timedCount += 1
+                day.timedWords += entry.spokenWords
+                day.timedCharacters += entry.spokenCharacters
+            }
+            let key = UsageStatisticsKeys.appKey(bundleIdentifier: entry.appBundleIdentifier, appName: entry.appName)
+            if var app = day.apps[key] {
+                app.count += 1; app.words += entry.spokenWords; day.apps[key] = app
+            } else {
+                let name = entry.appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+                day.apps[key] = KiviInsightApp(id: key, name: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown app",
+                                               count: 1, words: entry.spokenWords)
+            }
+            days[date] = day
+        }
+        return days.values.sorted { $0.id < $1.id }
     }
 }

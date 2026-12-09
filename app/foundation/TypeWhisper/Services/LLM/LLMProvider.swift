@@ -2,18 +2,6 @@ import Foundation
 
 // MARK: - Provider Type
 
-enum LLMProviderType: String, CaseIterable, Identifiable {
-    case appleIntelligence
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .appleIntelligence: "Apple Intelligence"
-        }
-    }
-}
-
 // MARK: - Provider Protocol
 
 protocol LLMProvider: Sendable {

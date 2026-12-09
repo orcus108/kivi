@@ -9,7 +9,7 @@ struct KiviStyleConfiguration: Codable, Equatable {
 /// Explicitly saved style choices use the existing local editor. Unconfigured
 /// categories keep the foundation's processing path and latency unchanged.
 @MainActor enum KiviStyleRouter {
-    static let key = "kiviCombinedWritingStyles"
+    nonisolated static let key = "kiviCombinedWritingStyles"
     static func load(defaults: UserDefaults = .standard) -> KiviStyleConfiguration {
         guard let data = defaults.data(forKey: key), let config = try? JSONDecoder().decode(KiviStyleConfiguration.self, from: data) else { return .init() }
         return config
@@ -54,7 +54,7 @@ struct KiviStyleConfiguration: Codable, Equatable {
     }
     static func process(_ text: String, appName: String?, bundleID: String?, protectedTerms: [String], defaults: UserDefaults = .standard, client: any IntentTextEditing = IntentLocalTextEditor()) async -> (text: String, step: String?) {
         let style = resolved(appName: appName, bundleID: bundleID, defaults: defaults)
-        let rules = KiviGlobalRules.load(defaults: defaults)
+        let rules = KiviGlobalRules.active(defaults: defaults)
         let config = load(defaults: defaults)
         let name = appName ?? bundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)?.deletingPathExtension().lastPathComponent }
         let group = name.flatMap { config.enabled.contains("app:" + $0) && config.overrides[$0] != nil ? config.group(for: $0) : nil }

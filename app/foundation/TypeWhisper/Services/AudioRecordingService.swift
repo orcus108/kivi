@@ -1964,25 +1964,12 @@ final class AudioRecordingService: ObservableObject, @unchecked Sendable {
         }
 
         let inputNode = engine.inputNode
-        var inputFormat = try settledInputFormat(
+        let inputFormat = try settledInputFormat(
             for: inputNode,
             preferredDeviceID: inputRoute.engineDeviceID,
             label: label,
             shouldCancel: shouldCancel
         )
-        if try enableVoiceProcessingIfNeeded(
-            on: inputNode,
-            inputRoute: inputRoute,
-            currentFormat: inputFormat,
-            label: label
-        ) {
-            inputFormat = try settledInputFormat(
-                for: inputNode,
-                preferredDeviceID: inputRoute.engineDeviceID,
-                label: "\(label)-voice-processing",
-                shouldCancel: shouldCancel
-            )
-        }
         logger.info("\(label, privacy: .public) input format: sampleRate=\(inputFormat.sampleRate), channels=\(inputFormat.channelCount)")
 
         try validateRecordingInputFormat(inputFormat, preferredDeviceID: inputRoute.engineDeviceID)
@@ -2297,40 +2284,6 @@ final class AudioRecordingService: ObservableObject, @unchecked Sendable {
         hasLoggedFirstConvertedSample = false
         bufferLock.unlock()
         resetAudioLevelPublishing()
-    }
-
-    private func enableVoiceProcessingIfNeeded(
-        on inputNode: AVAudioInputNode,
-        inputRoute: (selectedDeviceID: AudioDeviceID?, engineDeviceID: AudioDeviceID?),
-        currentFormat: AVAudioFormat,
-        label: String
-    ) throws -> Bool {
-        guard inputRoute.selectedDeviceID == nil,
-              inputRoute.engineDeviceID == nil,
-              currentFormat.channelCount == 3,
-              defaultInputUsesBuiltInTransport() else {
-            return false
-        }
-
-        do {
-            try inputNode.setVoiceProcessingEnabled(true)
-            inputNode.isVoiceProcessingBypassed = false
-            inputNode.isVoiceProcessingAGCEnabled = true
-            inputNode.isVoiceProcessingInputMuted = false
-            logger.info("\(label, privacy: .public) enabled voice processing for 3-channel built-in default input")
-            return true
-        } catch {
-            logger.warning("\(label, privacy: .public) could not enable voice processing for 3-channel built-in default input: \(error.localizedDescription, privacy: .public)")
-            return false
-        }
-    }
-
-    private func defaultInputUsesBuiltInTransport() -> Bool {
-        guard let defaultInputDeviceID = defaultInputController.defaultInputDeviceID(),
-              let transportType = inputTransportResolver.transportType(for: defaultInputDeviceID) else {
-            return false
-        }
-        return transportType == kAudioDeviceTransportTypeBuiltIn
     }
 
     private static func normalizedInputBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {

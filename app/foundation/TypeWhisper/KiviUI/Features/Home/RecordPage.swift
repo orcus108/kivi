@@ -12,7 +12,6 @@ struct RecordPage: View {
 private struct RecordContent: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @State private var greetingVisible = false
     @State private var greetingHighlightReveal: CGFloat = 0
     @State private var pendingDeletion: UUID?
     @State private var showingDeleted = false
@@ -33,22 +32,21 @@ private struct RecordContent: View {
         GeometryReader { geometry in
             ScrollView {
                 PageContent {
-                    VStack(alignment: .leading, spacing: 29) {
+                    VStack(alignment: .leading, spacing: KiviSpace.s32) {
+                        // The page transition already carries the greeting in; a second
+                        // fade/rise here would make it lag behind its own page.
                         greeting.frame(height: KiviTheme.usesIllustratedSummaries ? 52 : 80, alignment: .center)
-                            .opacity(greetingVisible ? 1 : 0)
-                            .offset(y: greetingVisible || reduceMotion ? 0 : 6)
                             .task(id: model.greeting) {
                                 var reset = Transaction()
                                 reset.disablesAnimations = true
                                 withTransaction(reset) { greetingHighlightReveal = 0 }
                                 await Task.yield()
                                 guard !Task.isCancelled else { return }
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { greetingVisible = true }
                                 guard !reduceMotion else {
                                     greetingHighlightReveal = 1
                                     return
                                 }
-                                do { try await Task.sleep(for: .milliseconds(280)) }
+                                do { try await Task.sleep(for: .milliseconds(220)) }
                                 catch { return }
                                 guard !Task.isCancelled else { return }
                                 withAnimation(.easeInOut(duration: 0.42)) { greetingHighlightReveal = 1 }
@@ -57,10 +55,11 @@ private struct RecordContent: View {
                             KiviSummaryBanner(subject: "words-today", value: history.summary.todayWords == 0 ? "no words yet" : history.summary.todayWords.formatted(),
                                               caption: history.summary.todayWords == 0 ? "today" : "words today, in \(history.summary.todayCount) \(history.summary.todayCount == 1 ? "take" : "takes")",
                                               bannerAspectRatio: 3.8, artworkPlacement: .home)
-                            recentTakes
+                                .kiviReveal(1)
+                            recentTakes.kiviReveal(2)
                         } else {
-                        HStack(alignment: .top, spacing: 48) {
-                            VStack(alignment: .leading, spacing: 44) {
+                        HStack(alignment: .top, spacing: KiviSpace.s48) {
+                            VStack(alignment: .leading, spacing: KiviSpace.s48) {
                                 KiviWritingPad(speech: speech, writing: model.writing, history: history)
                                 recentTakes
                             }.frame(maxWidth: .infinity, alignment: .topLeading)
@@ -70,7 +69,7 @@ private struct RecordContent: View {
                         }
                         if geometry.size.width <= 850 { BirdPanel(history: history).frame(height: 280) }
                         }
-                    }.padding(.top, 15)
+                    }.padding(.top, KiviSpace.s16)
                 }
             }
         }
@@ -80,9 +79,9 @@ private struct RecordContent: View {
     private var greeting: some View {
         let text = model.currentGreeting
         return ZStack(alignment: .leading) {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(alignment: .firstTextBaseline, spacing: KiviSpace.s8) {
             Text(text.0)
-            Text(text.1).padding(.horizontal, 2)
+            Text(text.1).padding(.horizontal, KiviSpace.s2)
                 .background { RoundedRectangle(cornerRadius: 2).fill(KiviTheme.green.opacity(0.12)).mask(KiviLeadingReveal(progress: greetingHighlightReveal)) }
                 .overlay(alignment: .bottom) {
                     BrushUnderline().fill(KiviTheme.green).frame(height: 2)
@@ -92,25 +91,33 @@ private struct RecordContent: View {
             IconButton(icon: "arrow.clockwise", label: "another greeting") { model.advanceGreeting() }.scaleEffect(0.7)
         }.font(KiviTheme.greeting(40)).tracking(-1.3).lineLimit(1)
             .id(model.greeting)
-            .transition(reduceMotion ? .identity : .opacity)
-        }.animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.greeting)
+            // Two lines of different width crossfading double-expose; a light blur
+            // fuses them into one change.
+            .transition(reduceMotion ? .opacity : .asymmetric(
+                insertion: .opacity.combined(with: .modifier(active: KiviSoftBlur(radius: 3), identity: KiviSoftBlur(radius: 0))),
+                removal: .opacity.combined(with: .modifier(active: KiviSoftBlur(radius: 3), identity: KiviSoftBlur(radius: 0)))
+                    .animation(KiviMotion.out(0.14))))
+        }.animation(reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(0.24), value: model.greeting)
     }
     private var reduceMotion: Bool { model.saved.reduceMotion || systemReduceMotion }
     private let historyHeaderSpacing: CGFloat = 22
 
     private var recentTakes: some View {
         VStack(alignment: .leading, spacing: historyHeaderSpacing) {
+            // Recently deleted swaps in place like a small page: it rises in, the history fades out quickly.
             if showingDeleted {
-                deletedHistory
+                deletedHistory.transition(KiviMotion.pageSwap(reduce: reduceMotion))
             } else {
-                historyHeader
-                activeHistory
+                Group {
+                    historyHeader
+                    activeHistory
+                }.transition(KiviMotion.pageSwap(reduce: reduceMotion))
             }
         }
     }
 
     private var historyHeader: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: KiviSpace.s8) {
             KiviHistoryControls(
                 history: feed,
                 searchEnabled: searchEnabled,
@@ -123,17 +130,17 @@ private struct RecordContent: View {
     }
 
     private var activeHistory: some View {
-        LazyVStack(alignment: .leading, spacing: 26) {
+        LazyVStack(alignment: .leading, spacing: KiviSpace.s24) {
             if feed.sections.isEmpty && !feed.loading && feed.error == nil {
                 Text(feed.search.isEmpty ? "your saved takes will appear here." : "no takes match. try another search.")
-                    .font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted).padding(.vertical, 24)
+                    .font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.vertical, KiviSpace.s24)
             }
             ForEach(feed.sections) { section in
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if section.id != feed.sections.first?.id || !feed.search.isEmpty {
-                        Text(dayTitle(section.id)).font(KiviTheme.medium(13)).foregroundStyle(KiviTheme.muted)
+                        Text(dayTitle(section.id)).font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.muted)
                             .accessibilityAddTraits(.isHeader)
-                            .padding(.bottom, 8)
+                            .padding(.bottom, KiviSpace.s8)
                     }
                     ForEach(section.takes) { take in
                         HomeTakeRow(
@@ -154,15 +161,15 @@ private struct RecordContent: View {
                 }
             }
             if feed.loading {
-                Text("loading takes…").font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                Text("loading takes…").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
             }
             if let error = feed.error {
                 HStack {
-                    Text(error).font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                    Text(error).font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                     Button("try again") { feed.reload() }.buttonStyle(KiviButton())
                 }
             } else if feed.hasMore && !feed.loading {
-                Button("load older takes") { feed.loadMore() }.buttonStyle(KiviButton())
+                Button("load older takes") { feed.loadMore() }.buttonStyle(KiviButton(.quiet))
                     .onAppear { feed.loadMore() }
             }
         }
@@ -173,7 +180,7 @@ private struct RecordContent: View {
         historyLink("recently deleted", destination: .openDeleted) {
             pendingDeletion = nil
             loadDeletedHistory()
-            showingDeleted = true
+            withAnimation(reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(0.28)) { showingDeleted = true }
             historyNavigation = .backToHistory
         }
     }
@@ -183,9 +190,9 @@ private struct RecordContent: View {
             historyLinkHovered = false
             action()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: KiviSpace.s6) {
                 if destination == .backToHistory { historyChevron("chevron.left") }
-                Text(title).font(KiviTheme.medium(13))
+                Text(title).font(KiviType.footnoteStrong)
                 if destination == .openDeleted { historyChevron("chevron.right") }
             }
         }
@@ -193,7 +200,7 @@ private struct RecordContent: View {
         .foregroundStyle(historyLinkHovered || historyNavigation == destination ? KiviTheme.green : KiviTheme.muted)
         .onHover { historyLinkHovered = $0 }
         .focused($historyNavigation, equals: destination)
-        .padding(.trailing, 12)
+        .padding(.trailing, KiviSpace.s12)
     }
 
     private func historyChevron(_ symbol: String) -> some View {
@@ -202,44 +209,50 @@ private struct RecordContent: View {
             .accessibilityHidden(true)
     }
 
+    // Recently deleted is the same list in another mode: same header row, row
+    // layout and empty-state treatment, so switching changes words, not layout.
     private var deletedHistory: some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("recently deleted").font(KiviTheme.serif(25)).foregroundStyle(KiviTheme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
+        VStack(alignment: .leading, spacing: historyHeaderSpacing) {
+            HStack(spacing: KiviSpace.s8) {
+                HStack(alignment: .firstTextBaseline, spacing: KiviSpace.s8) {
+                    Text("recently deleted").font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.muted)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("restore within 30 days").font(KiviType.caption).foregroundStyle(KiviTheme.muted.opacity(0.7))
+                }
+                .fixedSize()
+                .frame(height: 24)
+                Spacer(minLength: 8)
                 historyLink("back to history", destination: .backToHistory, action: closeDeletedHistory)
                     .keyboardShortcut(.cancelAction)
+                    .fixedSize()
             }
-            Text("you can restore deleted takes for 30 days.")
-                .font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
-
-            if deletedLoadFailed {
-                Text("couldn’t load deleted takes.").font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
-                Button("try again") { loadDeletedHistory() }.buttonStyle(KiviButton())
-            } else if deletedTakes.isEmpty {
-                Text("no recently deleted takes.").font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
-            }
-            ForEach(deletedTakes) { take in
-                HStack(alignment: .top, spacing: 14) {
-                    AppGlyph(name: take.source, size: 20).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(take.text).font(KiviTheme.body(16)).foregroundStyle(KiviTheme.ink).lineLimit(3)
-                        Text("\(take.source) · \(take.date.formatted(date: .abbreviated, time: .shortened))")
-                            .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if deletedLoadFailed {
+                    HStack {
+                        Text("couldn’t load deleted takes.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                        Button("try again") { loadDeletedHistory() }.buttonStyle(KiviButton())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("restore") { restoreTake(take) }.buttonStyle(KiviButton())
-                        .accessibilityLabel("restore take from \(take.source)")
+                } else if deletedTakes.isEmpty {
+                    Text("nothing deleted in the last 30 days.")
+                        .font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.vertical, KiviSpace.s24)
                 }
-                .padding(.vertical, 8)
-                Rectangle().fill(KiviTheme.line.opacity(0.7)).frame(height: 1)
+                ForEach(deletedTakes) { take in
+                    HomeTakeRow(
+                        take: take,
+                        reduceMotion: reduceMotion,
+                        confirmingDeletion: false,
+                        cancelDeletion: {},
+                        restore: { restoreTake(take) },
+                        delete: {}
+                    )
+                    Rectangle().fill(KiviTheme.line.opacity(0.7)).frame(height: 1)
+                }
             }
         }
     }
 
     private func closeDeletedHistory() {
-        showingDeleted = false
+        withAnimation(reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(0.2)) { showingDeleted = false }
         deletedTakes = []
         historyNavigation = .openDeleted
     }
@@ -256,7 +269,8 @@ private struct RecordContent: View {
 
     private func deleteTake(_ take: Take) {
         do {
-            try feed.delete(take)
+            // The removed row fades while the rows below close the gap together.
+            try withAnimation(reduceMotion ? nil : KiviMotion.out(0.22)) { try feed.delete(take) }
             model.notify("moved to recently deleted")
         } catch {
             model.notify("couldn’t delete the take. try again.")
@@ -266,7 +280,7 @@ private struct RecordContent: View {
     private func restoreTake(_ take: Take) {
         do {
             try feed.restore(take)
-            deletedTakes.removeAll { $0.id == take.id }
+            withAnimation(reduceMotion ? nil : KiviMotion.out(0.22)) { deletedTakes.removeAll { $0.id == take.id } }
             model.notify("take restored")
         } catch {
             model.notify("couldn’t restore the take.")
@@ -287,8 +301,11 @@ private struct HomeTakeRow: View {
     let reduceMotion: Bool
     let confirmingDeletion: Bool
     let cancelDeletion: () -> Void
+    /// Set for takes in recently deleted: the row offers restore instead of copy/delete.
+    var restore: (() -> Void)? = nil
     let delete: () -> Void
-    private enum ActionFocus { case copy, trash, cancel }
+    private var isDeleted: Bool { restore != nil }
+    private enum ActionFocus { case copy, trash, cancel, restore }
     @FocusState private var actionFocus: ActionFocus?
     @State private var expanded = false
     @State private var copyFeedbackID: UUID?
@@ -296,18 +313,19 @@ private struct HomeTakeRow: View {
     @State private var fullHeight: CGFloat = 0
     @State private var collapsedHeight: CGFloat = 0
     private var transcript: some View {
-        Text(take.text).font(KiviTheme.body(16)).foregroundStyle(KiviTheme.ink)
+        Text(take.text).font(KiviType.callout).foregroundStyle(KiviTheme.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: KiviSpace.s16) {
             Button { model.selectedTake = take } label: {
                 AppGlyph(name: take.source, size: 20).frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .disabled(isDeleted)
             .help(take.source)
-            .accessibilityLabel("open take from \(take.source)")
-            VStack(alignment: .leading, spacing: 10) {
+            .accessibilityLabel(isDeleted ? Text(take.source) : Text("open take from \(take.source)"))
+            VStack(alignment: .leading, spacing: KiviSpace.s12) {
                 // The preview owns the collapsed layout; the full text keeps one
                 // stable layout throughout the reveal. Animating lineLimit itself
                 // can draw the full text outside the row's intermediate bounds.
@@ -332,25 +350,26 @@ private struct HomeTakeRow: View {
                 if fullHeight > collapsedHeight + 1 {
                     Button(expanded ? "show less" : "show more") {
                         setExpanded(!expanded)
-                    }.buttonStyle(.plain).font(KiviTheme.medium(12)).foregroundStyle(KiviTheme.green)
+                    }.buttonStyle(.plain).font(KiviType.captionStrong).foregroundStyle(KiviTheme.green)
                         .accessibilityValue(expanded ? "expanded" : "collapsed")
                         .onExitCommand { setExpanded(false) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(take.date.formatted(date: .omitted, time: .shortened))
-                .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+            Text(timeLabel)
+                .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
                 .monospacedDigit().fixedSize()
                 .frame(height: 24)
                 .opacity(showActions ? 0 : 1)
                 .allowsHitTesting(!showActions)
                 .onTapGesture { copyTake() }
+                .animation(KiviMotion.hover, value: showActions)
         }
-        .padding(.horizontal, 12).padding(.vertical, 18)
+        .padding(.horizontal, KiviSpace.s12).padding(.vertical, KiviSpace.s20)
         .overlay(alignment: .trailing) {
             rowActions
                 .frame(height: 24)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, KiviSpace.s12)
                 .frame(maxHeight: .infinity, alignment: .trailing)
                 .background {
                     HStack(spacing: 0) {
@@ -363,6 +382,7 @@ private struct HomeTakeRow: View {
                 }
                 .opacity(showActions ? 1 : 0)
                 .allowsHitTesting(showActions)
+                .animation(KiviMotion.hover, value: showActions)
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .onChange(of: confirmingDeletion) { _, confirming in
@@ -373,6 +393,7 @@ private struct HomeTakeRow: View {
         .background {
             RoundedRectangle(cornerRadius: 8)
                 .fill(hovered ? KiviTheme.green.opacity(0.035) : .clear)
+                .animation(KiviMotion.hover, value: hovered)
                 .contentShape(Rectangle())
                 .onTapGesture { copyTake() }
         }
@@ -386,19 +407,33 @@ private struct HomeTakeRow: View {
         .onHover { hovered = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: Text("copy take")) { copyTake() }
-        .accessibilityAction(named: Text("delete take")) {
-            if !confirmingDeletion { delete() }
+        .accessibilityActions {
+            if let restore {
+                Button("restore take", action: restore)
+            } else {
+                Button("delete take") { if !confirmingDeletion { delete() } }
+            }
         }
+    }
+    // Deleted takes come from different days, so they carry the day as well.
+    private var timeLabel: String {
+        isDeleted && !Calendar.current.isDateInToday(take.date)
+            ? take.date.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+            : take.date.formatted(date: .omitted, time: .shortened)
     }
     private var actionFadeWidth: CGFloat { confirmingDeletion ? 32 : 20 }
     private var showActions: Bool { hovered || actionFocus != nil || confirmingDeletion }
 
     @ViewBuilder
     private var rowActions: some View {
-        if confirmingDeletion {
-            HStack(spacing: 16) {
+        if let restore {
+            Button("restore", action: restore).buttonStyle(KiviButton(size: .small))
+                .focused($actionFocus, equals: .restore)
+                .accessibilityLabel("restore take from \(take.source)")
+        } else if confirmingDeletion {
+            HStack(spacing: KiviSpace.s16) {
                 Button(action: delete) {
-                    Text("delete?").font(KiviTheme.medium(12))
+                    Text("delete?").font(KiviType.captionStrong)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .foregroundStyle(.red)
@@ -417,10 +452,12 @@ private struct HomeTakeRow: View {
             }
             .frame(width: 88)
         } else {
-            HStack(spacing: 12) {
+            HStack(spacing: KiviSpace.s12) {
                 IconButton(icon: copyFeedbackID == nil ? "square.on.square" : "checkmark", label: copyFeedbackID == nil ? "copy take" : "copied") { copyTake() }
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .animation(reduceMotion ? nil : KiviMotion.out(0.2), value: copyFeedbackID)
                     .focused($actionFocus, equals: .copy)
-                IconButton(icon: "trash", label: "delete take", hoverColor: .red, action: delete)
+                IconButton(icon: "trash", label: "delete take", hoverColor: KiviTheme.danger, action: delete)
                     .focused($actionFocus, equals: .trash)
             }
         }
@@ -430,7 +467,7 @@ private struct HomeTakeRow: View {
         if model.copy(take.text) { copyFeedbackID = UUID() }
     }
     private func setExpanded(_ value: Bool) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded = value }
+        withAnimation(reduceMotion ? nil : KiviMotion.out(0.2)) { expanded = value }
     }
 }
 private struct KiviLeadingReveal: Shape {
@@ -449,62 +486,62 @@ private struct KiviWritingPad: View {
     @ObservedObject var writing: KiviDraftStore
     @ObservedObject var history: KiviHistoryStore
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: KiviSpace.s12) {
             writingPad
-            if let error = speech.error { Text(error).font(KiviTheme.body(12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            if let error = speech.error { Text(error).font(KiviType.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
         }
     }
     private var writingPad: some View {
         VStack(spacing: 0) {
             if speech.isRecording {
-                VStack(alignment: .leading, spacing: 15) {
+                VStack(alignment: .leading, spacing: KiviSpace.s16) {
                     HStack { Circle().fill(KiviTheme.green).frame(width: 6, height: 6); Text("listening on your Mac").font(KiviTheme.mono(11)).foregroundStyle(KiviTheme.green); Spacer(); Button("cancel") { model.cancelRecording() }.buttonStyle(.plain).foregroundStyle(KiviTheme.muted) }
-                    Text(speech.transcript.isEmpty ? "go on. we're listening." : speech.transcript).font(KiviTheme.body(20)).frame(maxWidth: .infinity, minHeight: 73, alignment: .topLeading)
-                }.padding(20).frame(height: 146)
+                    Text(speech.transcript.isEmpty ? "go on. we're listening." : speech.transcript).font(KiviType.titleRegular).frame(maxWidth: .infinity, minHeight: 73, alignment: .topLeading)
+                }.padding(KiviSpace.s20).frame(height: 146)
             } else {
-                KiviTextEditor(text: $writing.text, fontSize: 20).lineSpacing(10).padding(.horizontal, 20).padding(.vertical, 18).frame(height: 146).accessibilityLabel("Writing area")
+                KiviTextEditor(text: $writing.text, fontSize: 20).lineSpacing(10).padding(.horizontal, KiviSpace.s20).padding(.vertical, KiviSpace.s20).frame(height: 146).accessibilityLabel("Writing area")
             }
             Rectangle().fill(KiviTheme.line).frame(height: 1)
-            HStack(spacing: 6) {
+            HStack(spacing: KiviSpace.s6) {
                 if speech.isRecording { KiviLiveMeter(meter: speech.meter, reduceMotion: model.saved.reduceMotion).frame(width: 80, height: 20) }
                 else if let take = history.recent.first {
                     AppGlyph(name: take.source, size: 16)
-                    Text(take.source.lowercased()).font(KiviTheme.body(13))
+                    Text(take.source.lowercased()).font(KiviType.footnote)
                     Text("·").foregroundStyle(KiviTheme.muted)
-                    Text(take.date, format: .dateTime.hour().minute()).font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                    Text(take.date, format: .dateTime.hour().minute()).font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                 }
                 Spacer(minLength: 8)
                 Button { model.toggleRecording() } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: KiviSpace.s6) {
                         if speech.isRecording { Image(systemName: "stop.fill").font(.system(size: 9)); Text("finish take") }
                         else if speech.isBusy { Text("finishing take…") }
                         else {
                             Text("press")
-                            Text(model.services.dictationViewModel.hybridHotkeyLabel.isEmpty ? "set shortcut" : model.services.dictationViewModel.hybridHotkeyLabel).font(KiviTheme.body(11)).padding(.horizontal, 5).padding(.vertical, 2).background(KiviTheme.line, in: RoundedRectangle(cornerRadius: 4))
+                            Text(model.services.dictationViewModel.hybridHotkeyLabel.isEmpty ? "set shortcut" : model.services.dictationViewModel.hybridHotkeyLabel).font(KiviType.caption).padding(.horizontal, KiviSpace.s6).padding(.vertical, KiviSpace.s2).background(KiviTheme.line, in: RoundedRectangle(cornerRadius: 4))
                             Text("anywhere to talk")
                         }
-                    }.font(KiviTheme.body(12)).foregroundStyle(speech.isRecording ? KiviTheme.green : KiviTheme.muted)
+                    }.font(KiviType.caption).foregroundStyle(speech.isRecording ? KiviTheme.green : KiviTheme.muted)
                 }.buttonStyle(.plain).help("Click to record, or use your configured dictation shortcut.").accessibilityLabel(speech.isRecording ? "stop recording" : "start recording")
-            }.padding(.horizontal, 16).frame(height: 45)
+            }.padding(.horizontal, KiviSpace.s16).frame(height: 45)
             if let message = speech.feedbackMessage {
                 Rectangle().fill(KiviTheme.line).frame(height: 1)
                 if model.services.dictationViewModel.isInsertionRecoveryFeedback {
                     KiviInsertionRecoveryNotice(shortcut: model.services.dictationViewModel.insertionRecoveryShortcut,
                                                 copy: { model.services.dictationViewModel.performActionFeedbackAction() })
-                        .padding(18).onHover { model.services.dictationViewModel.setActionFeedbackHovered($0) }
+                        .padding(KiviSpace.s20).onHover { model.services.dictationViewModel.setActionFeedbackHovered($0) }
                 } else if speech.isNoSpeechFeedback {
                     KiviNoSpeechNotice(state: model.services.dictationViewModel.noSpeechRetryState,
                                       retry: { model.services.dictationViewModel.retryNoSpeechRecording() })
-                        .padding(18).onHover { model.services.dictationViewModel.setActionFeedbackHovered($0) }
+                        .padding(KiviSpace.s20).onHover { model.services.dictationViewModel.setActionFeedbackHovered($0) }
                 } else {
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: KiviSpace.s12) {
                     Image(systemName: model.services.dictationViewModel.actionFeedbackIcon ?? "info.circle").foregroundStyle(KiviTheme.green)
-                    Text(message).font(KiviTheme.body(14)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Text(message).font(KiviType.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     if let title = speech.feedbackActionTitle {
                         Button(title) { model.services.dictationViewModel.performActionFeedbackAction() }.buttonStyle(KiviButton())
                     }
-                }.padding(16).onHover { model.services.dictationViewModel.setActionFeedbackHovered($0) }
+                }.padding(KiviSpace.s16).onHover { model.services.dictationViewModel.setActionFeedbackHovered($0) }
                 }
             }
         }.background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 9)).overlay(RoundedRectangle(cornerRadius: 9).stroke(KiviTheme.line))
@@ -538,10 +575,10 @@ struct BirdPanel: View {
                 if let artwork = KiviTheme.image(artworkName) {
                     Image(nsImage: artwork).resizable().interpolation(.none).scaledToFill().frame(width: geometry.size.width, height: geometry.size.height).clipped()
                 }
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: KiviSpace.s6) {
                     Text("\(history.summary.todayWords)").font(KiviTheme.mono(22)).foregroundStyle(KiviTheme.ink.opacity(0.75))
-                    Text("words took flight today").font(KiviTheme.medium(14)).foregroundStyle(KiviTheme.ink.opacity(0.84))
-                }.padding(18)
+                    Text("words took flight today").font(KiviType.bodyStrong).foregroundStyle(KiviTheme.ink.opacity(0.84))
+                }.padding(KiviSpace.s20)
             }.clipShape(RoundedRectangle(cornerRadius: 9)).overlay(RoundedRectangle(cornerRadius: 9).stroke(KiviTheme.line))
         }
     }
@@ -552,7 +589,7 @@ struct Waveform: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.10, paused: reduceMotion || systemReduceMotion)) { timeline in
-            HStack(spacing: 3) {
+            HStack(spacing: KiviSpace.s4) {
                 ForEach(0..<16, id: \.self) { i in
                     let phase = timeline.date.timeIntervalSinceReferenceDate * 6 + Double(i) * 0.8
                     Capsule().fill(KiviTheme.green).frame(width: 3, height: max(3, CGFloat((sin(phase) * 0.5 + 0.5) * max(0.12, level) * 22)))

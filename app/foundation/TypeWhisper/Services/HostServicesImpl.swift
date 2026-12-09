@@ -75,10 +75,6 @@ final class HostServicesImpl: HostServices, HostModelLifecyclePolicyProviding, @
     // MARK: - Keychain
 
     func storeSecret(key: String, value: String) throws {
-        if AppConstants.isScreenshotAutomation {
-            return
-        }
-
         let scopedService = "\(pluginId).\(key)"
         if value.isEmpty {
             try KeychainService.delete(service: scopedService)
@@ -88,14 +84,6 @@ final class HostServicesImpl: HostServices, HostModelLifecyclePolicyProviding, @
     }
 
     func loadSecret(key: String) -> String? {
-        if AppConstants.isScreenshotAutomation {
-            return ScreenshotPluginFixture.secret(
-                selectedPluginId: AppConstants.screenshotPluginId,
-                pluginId: pluginId,
-                key: key
-            )
-        }
-
         let scopedService = "\(pluginId).\(key)"
         // Plugins read credentials synchronously in activate(host:), so keychain
         // latency is part of launch. The interval carries no key or value.
@@ -242,32 +230,3 @@ final class HostServicesImpl: HostServices, HostModelLifecyclePolicyProviding, @
     }
 }
 
-enum ScreenshotPluginFixture {
-    static func secret(selectedPluginId: String?, pluginId: String, key: String) -> String? {
-        guard selectedPluginId == pluginId else { return nil }
-
-        switch key {
-        case "api-key":
-            return "tw-screenshot-api-key"
-        case let value where value.hasPrefix("api-key."):
-            return "tw-screenshot-api-key"
-        case "hf-token":
-            return "hf_tw_screenshot_fixture"
-        case "authorization-key":
-            return "tw-screenshot-authorization-key"
-        case "cf-client-id":
-            return "tw-screenshot-client-id"
-        case "cf-client-secret":
-            return "tw-screenshot-client-secret"
-        case "service-account-json":
-            return #"{"type":"service_account","project_id":"typewhisper-screenshot","private_key_id":"screenshot","private_key":"-----BEGIN PRIVATE KEY-----\nSCREENSHOT FIXTURE\n-----END PRIVATE KEY-----\n","client_email":"screenshots@typewhisper-screenshot.iam.gserviceaccount.com"}"#
-        case "contributor-token":
-            return "tw-screenshot-contributor-token"
-        case "oauth-access-token", "oauth-refresh-token", "oauth-id-token":
-            // Keep the OpenAI screenshot in API-key mode instead of simulating a ChatGPT account.
-            return nil
-        default:
-            return nil
-        }
-    }
-}

@@ -7,6 +7,14 @@ struct WelcomePreview: View {
     @State private var language = "Auto-detect"
     @State private var second = "None"
     @State private var roman = true
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    private var reduceMotion: Bool { systemReduceMotion || model.saved.reduceMotion }
+    /// Forward motion: the next step arrives from the trailing side; the old one leaves quicker.
+    private var step: AnyTransition {
+        reduceMotion ? .opacity : .asymmetric(
+            insertion: .opacity.combined(with: .offset(x: 28)),
+            removal: .opacity.combined(with: .offset(x: -20)).animation(KiviMotion.out(0.25)))
+    }
     private let ink = Color(red: 0.035, green: 0.035, blue: 0.055)
     private let green = Color(red: 0.28, green: 0.40, blue: 0.19)
     private let light = Color(red: 0.99, green: 1, blue: 0.94)
@@ -17,14 +25,14 @@ struct WelcomePreview: View {
                 RadialGradient(colors: [Color(red: 0.89, green: 0.92, blue: 0.83).opacity(0.8), .clear], center: .topLeading, startRadius: 0, endRadius: geo.size.width * 0.85)
                 RadialGradient(colors: [Color(red: 1, green: 1, blue: 0.85).opacity(0.5), .clear], center: .bottomTrailing, startRadius: 0, endRadius: geo.size.width * 0.55)
                 if stage == 0 {
-                    Text("Hi, welcome to Kivi!").font(KiviTheme.greeting(65))
+                    Text("Hi, welcome to Kivi!").font(KiviTheme.greeting(65)).transition(step)
                 } else if stage == 1 {
                     VStack(spacing: 35) {
                         (Text("Where your thoughts\nturn into text,\n") + Text("everywhere.").foregroundColor(green)).font(KiviTheme.greeting(65)).lineSpacing(1).multilineTextAlignment(.center)
                         welcomeButton("Let’s begin") { stage = 2 }
                         Text("Press return ↵").font(KiviTheme.body(17)).foregroundStyle(.gray).padding(.top, -12)
-                    }.offset(y: 32)
-                    bird("onboarding-happy", width: 210).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(.leading, geo.size.width * 0.13).padding(.bottom, 18)
+                    }.offset(y: 32).transition(step)
+                    bird("onboarding-happy", width: 210).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).padding(.leading, geo.size.width * 0.13).padding(.bottom, 18).transition(step)
                 } else if stage == 2 {
                     VStack(spacing: 0) {
                         Text("Your languages. Your voice.").font(KiviTheme.greeting(50)).padding(.top, 98)
@@ -41,8 +49,8 @@ struct WelcomePreview: View {
                         Text(roman ? "namaste, aap kaise hain?" : "नमस्ते, आप कैसे हैं?").font(KiviTheme.body(25)).padding(.top, 50)
                         Spacer(minLength: 24)
                         welcomeButton("Continue") { stage = 3 }.padding(.bottom, 38)
-                    }
-                    Button("Skip for now") { stage = 3 }.buttonStyle(.plain).font(KiviTheme.body(18)).foregroundStyle(.gray).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, geo.size.width * 0.13).padding(.bottom, 34)
+                    }.transition(step)
+                    Button("Skip for now") { stage = 3 }.buttonStyle(.plain).font(KiviTheme.body(18)).foregroundStyle(.gray).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, geo.size.width * 0.13).padding(.bottom, 34).transition(step)
                 } else {
                     VStack(spacing: 0) {
                         bird("onboarding-nest", width: 108).padding(.top, 62)
@@ -63,10 +71,15 @@ struct WelcomePreview: View {
                         Button("recovery options →") { model.showWelcome = false }.buttonStyle(.plain).font(KiviTheme.body(15)).foregroundStyle(green).padding(.top, 20)
                         Spacer(minLength: 30)
                     }.frame(width: 640, height: min(678, geo.size.height - 100)).background(.white, in: RoundedRectangle(cornerRadius: 13)).overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.black.opacity(0.08)))
+                        .transition(step)
                 }
                 Button { model.showWelcome = false } label: { Image(systemName: "xmark").font(.system(size: 13)).frame(width: 30, height: 30) }.buttonStyle(.plain).foregroundStyle(.gray.opacity(0.6)).help("Close welcome preview").accessibilityLabel("close welcome preview").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(20)
             }.foregroundStyle(ink).preferredColorScheme(.light)
-                .task { try? await Task.sleep(for: .seconds(1.4)); if !Task.isCancelled && stage == 0 { withAnimation(.easeInOut(duration: 0.6)) { stage = 1 } } }
+                // First-run steps are rare, so they may move: each step arrives from the
+                // trailing side (forward) while the previous one steps aside. Reduced
+                // motion keeps only the crossfade.
+                .animation(reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(0.45), value: stage)
+                .task { try? await Task.sleep(for: .seconds(1.4)); if !Task.isCancelled && stage == 0 { stage = 1 } }
                 .onKeyPress(.return) { stage = min(stage + 1, 3); return .handled }
                 .onKeyPress(.escape) { model.showWelcome = false; return .handled }
         }

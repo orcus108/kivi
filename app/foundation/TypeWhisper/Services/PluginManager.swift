@@ -680,21 +680,6 @@ final class PluginManager: ObservableObject {
             throw error
         }
 
-        guard ScreenshotPluginSourcePolicy.allowsCandidate(
-            isScreenshotAutomation: AppConstants.isScreenshotAutomation,
-            selectedPluginId: AppConstants.screenshotPluginId,
-            manifestId: manifest.id,
-            isBundledSource: isBundledSource,
-            isIsolatedScreenshotSource: url.deletingLastPathComponent()
-                .resolvingSymlinksInPath()
-                .standardizedFileURL == pluginsDirectory
-                .resolvingSymlinksInPath()
-                .standardizedFileURL
-        ) else {
-            logger.info("Skipping external screenshot plugin candidate \(manifest.id, privacy: .public)")
-            return
-        }
-
         if !isManifestCompatible(manifest) {
             let architecture = RuntimeArchitecture.current
             let reason = PluginCompatibility.incompatibilityReason(
@@ -798,11 +783,6 @@ final class PluginManager: ObservableObject {
     }
 
     private func resolvedEnabledState(for manifest: PluginManifest, isBundledSource: Bool) -> Bool {
-        if AppConstants.isScreenshotAutomation,
-           AppConstants.screenshotPluginId == manifest.id {
-            return true
-        }
-
         let enabledKey = "plugin.\(manifest.id).enabled"
         if let stored = UserDefaults.standard.object(forKey: enabledKey) as? Bool {
             return stored
@@ -939,11 +919,6 @@ final class PluginManager: ObservableObject {
     func shouldSuppressPassiveLoadedModelRestore(for plugin: LoadedPlugin) -> Bool {
         guard !plugin.isBundled else { return false }
         return !(plugin.instance is any HostModelLifecyclePolicyAwarePlugin)
-    }
-
-    @available(*, deprecated, renamed: "setRuleNamesProvider")
-    func setProfileNamesProvider(_ provider: @escaping @MainActor () -> [String]) {
-        setRuleNamesProvider(provider)
     }
 
     func setPluginEnabled(_ pluginId: String, enabled: Bool) {
@@ -1104,18 +1079,5 @@ final class PluginManager: ObservableObject {
         }
 
         return versionComparison == .orderedDescending
-    }
-}
-
-enum ScreenshotPluginSourcePolicy {
-    static func allowsCandidate(
-        isScreenshotAutomation: Bool,
-        selectedPluginId: String?,
-        manifestId: String,
-        isBundledSource: Bool,
-        isIsolatedScreenshotSource: Bool
-    ) -> Bool {
-        guard isScreenshotAutomation, selectedPluginId == manifestId else { return true }
-        return isBundledSource || isIsolatedScreenshotSource
     }
 }

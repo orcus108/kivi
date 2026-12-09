@@ -223,7 +223,9 @@ private func makeAppleWebAuthenticationSession(
 @MainActor
 final class AppleWebAuthenticationSession: NSObject, AppleWebAuthenticating, ASWebAuthenticationPresentationContextProviding {
     private var authenticationSession: ASWebAuthenticationSession?
-    private let fallbackWindow = NSWindow()
+    /// Created on first use: an NSWindow costs ~30 ms on the launch path, and the
+    /// fallback anchor is only needed while an authentication session is presented.
+    private lazy var fallbackWindow = NSWindow()
 
     func authenticate(at authorizationURL: URL, callbackScheme: String) async throws -> URL {
         defer { authenticationSession = nil }
@@ -296,27 +298,6 @@ final class PremiumAccountService: ObservableObject {
         "8ZwFh+yrpkZZ1VsZgjpZcOz2h3jKpGG93MTdRaCPqXFn/Loqh8u36hB9FLho+ozwuHbaNeoN1MxM2/AJKyBNvQ=="
 
     var hasPremiumEntitlement: Bool { entitlement?.isActive == true }
-
-    #if DEBUG
-    func prepareScreenshotFixture(hasPremiumAccess: Bool) {
-        startupTokenTask?.cancel()
-        startupTokenTask = nil
-        isSignedIn = hasPremiumAccess
-        errorMessage = nil
-        entitlement = hasPremiumAccess
-            ? CrossDevicePremiumEntitlement(
-                status: "active",
-                tier: "individual",
-                source: "screenshot-fixture",
-                isLifetime: true,
-                expiresAt: nil,
-                deviceLimit: 3,
-                verifiedAt: Date(),
-                signature: nil
-            )
-            : nil
-    }
-    #endif
 
     init(
         defaults: UserDefaults = .standard,
@@ -874,11 +855,6 @@ final class CloudFolderSyncController: ObservableObject {
     }
 
     func syncNow() async {
-        if AppConstants.isScreenshotAutomation {
-            isSyncing = false
-            return
-        }
-
         let syncMode = mode
         guard syncMode != .off else { return }
         guard canUseSync else {
@@ -1276,47 +1252,6 @@ final class CloudFolderSyncController: ObservableObject {
         }
         return diagnostics
     }
-
-    #if DEBUG
-    func prepareScreenshotFixture(hasPremiumAccess: Bool) {
-        scheduledSyncTask?.cancel()
-        scheduledSyncTask = nil
-        stopICloudObservation()
-        selectedFolderURL = nil
-        mode = hasPremiumAccess ? .automaticICloud : .off
-        provider = hasPremiumAccess ? .iCloudDrive : .custom
-        lastSyncDate = hasPremiumAccess ? AppConstants.screenshotFixtureReferenceDate : nil
-        pendingChanges = 0
-        if AppConstants.screenshotState == "history" {
-            deviceCount = 2
-            devices = [
-                CloudFolderSyncDeviceRecord(
-                    deviceId: "screenshot-mac",
-                    historyOriginDeviceID: historySyncPreferences?.deviceID
-                        ?? "screenshot-mac-history",
-                    platform: "macOS",
-                    appVersion: "1.7.0",
-                    updatedAt: AppConstants.screenshotFixtureReferenceDate,
-                    name: "MacBook Pro"
-                ),
-                CloudFolderSyncDeviceRecord(
-                    deviceId: "screenshot-iphone",
-                    historyOriginDeviceID: "screenshot-iphone-history",
-                    platform: "iOS",
-                    appVersion: "1.1.0",
-                    updatedAt: AppConstants.screenshotFixtureReferenceDate,
-                    name: "iPhone 16 Pro"
-                ),
-            ]
-        } else {
-            deviceCount = hasPremiumAccess ? 2 : 0
-            devices = []
-        }
-        isSyncing = false
-        errorMessage = nil
-        statusMessage = nil
-    }
-    #endif
 
     func deletePrivateSyncFolder() async {
         guard !isSyncing else { return }

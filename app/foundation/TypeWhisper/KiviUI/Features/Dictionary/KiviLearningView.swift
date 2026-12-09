@@ -1,60 +1,5 @@
 import SwiftUI
 
-/// The dictionary shows the saved words; learning needs only one everyday control.
-struct KiviLearningView: View {
-    @EnvironmentObject var model: AppModel
-    @State private var showsExplanation = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 20) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("learn from corrections").font(KiviTheme.medium(16)).foregroundStyle(KiviTheme.ink)
-                    Text(model.incognito ? "Paused while incognito is on." : "Kivi learns from repeated name corrections.")
-                        .font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 12)
-                KiviLearningSwitch()
-            }
-
-            Button { showsExplanation.toggle() } label: {
-                HStack(spacing: 5) {
-                    Text(showsExplanation ? "show less" : "how it works")
-                    Image(systemName: showsExplanation ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                }
-                .font(KiviTheme.medium(12))
-                .foregroundStyle(KiviTheme.green)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(showsExplanation ? "Show less about correction learning" : "How correction learning works")
-            .accessibilityValue(showsExplanation ? "Expanded" : "Collapsed")
-
-            if showsExplanation {
-                VStack(alignment: .leading, spacing: 12) {
-                    Rectangle().fill(KiviTheme.line).frame(height: 1)
-                    Text("you correct it. kivi remembers.")
-                        .font(KiviTheme.medium(14)).foregroundStyle(KiviTheme.ink)
-                    Text("Kivi writes **Rohan** → you change it to **Rohaan**.")
-                    Text("Make the same correction in two separate dictations, and Kivi can remember it for next time.")
-                    Text("Remembered words appear in your dictionary. You can edit or delete them anytime.")
-                    Text("Some apps don’t let Kivi see your edits, so learning won’t work everywhere.")
-                        .font(KiviTheme.body(12))
-                }
-                .font(KiviTheme.body(13))
-                .foregroundStyle(KiviTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(20)
-        .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.line))
-    }
-}
-
 /// Both settings surfaces control the same complete automatic-learning behavior.
 /// Reading an older capture-only preference does not silently change it.
 struct KiviLearningSwitch: View {
@@ -111,21 +56,21 @@ private struct KiviLearnedWordsNotice: View {
     @ObservedObject var service: TargetAppCorrectionLearningService
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: KiviSpace.s12) {
             HStack {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(KiviTheme.green)
-                Text("learning your words").font(KiviTheme.medium(15))
+                Text("learning your words").font(KiviType.calloutStrong)
                 Spacer()
                 Button { service.hideLearningFeedback() } label: { Image(systemName: "xmark").font(.system(size: 11)) }
                     .buttonStyle(.plain).accessibilityLabel("Dismiss learned words notice")
             }
             Text(service.reviewMessage ?? "Saved in your dictionary.")
-                .font(KiviTheme.body(13)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .font(KiviType.footnote).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Button("undo learning") { service.undoReviewedCorrections() }
-                .font(KiviTheme.medium(12)).buttonStyle(.plain).foregroundStyle(KiviTheme.green)
+                .font(KiviType.captionStrong).buttonStyle(.plain).foregroundStyle(KiviTheme.green)
         }
         .foregroundStyle(KiviTheme.ink)
-        .padding(16)
+        .padding(KiviSpace.s16)
         .frame(width: 350, height: 126, alignment: .leading)
         .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(KiviTheme.line))

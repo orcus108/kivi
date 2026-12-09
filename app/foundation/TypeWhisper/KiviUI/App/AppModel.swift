@@ -52,7 +52,7 @@ extension Take {
 
 enum Page: String, CaseIterable {
     case record, talk, insights, dictionary, shortcuts, styles, settings
-    var title: String { self == .record ? "home" : self == .talk ? "for you" : rawValue }
+    var title: String { self == .record ? "home" : self == .talk ? "chat" : rawValue }
     var icon: String { switch self { case .record: "house"; case .talk: "bubble.left"; case .insights: "chart.bar.xaxis"; case .dictionary: "sparkle"; case .shortcuts: "bolt"; case .styles: "line.diagonal"; case .settings: "gearshape" } }
 }
 
@@ -82,15 +82,12 @@ enum Page: String, CaseIterable {
     }
 }
 @MainActor final class NativeBridge: ObservableObject {
-    @Published var hotkeysEnabled = true
     var hasAccessibility: Bool { AXIsProcessTrusted() }
     func requestAccessibility() {
         let options = ["AXTrustedCheckOptionPrompt" as CFString: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
         objectWillChange.send()
     }
-    func startHotkey() throws { ServiceContainer.shared.hotkeyService.dictationHotkeysPaused = false; hotkeysEnabled = true }
-    func stopHotkey() { ServiceContainer.shared.hotkeyService.dictationHotkeysPaused = true; hotkeysEnabled = false }
 }
 
 @MainActor final class KiviDraftStore: ObservableObject { @Published var text = "" }
@@ -122,7 +119,7 @@ enum Page: String, CaseIterable {
     @Published var selectedTake: Take?; @Published var selectedStyle: String?
     @Published var styleAppToOpen: String?
     @Published var modelStatus = "loading your dictation engine…"
-    @Published var incognito = false { didSet { updatePrivacy() } }
+    @Published var incognito = false { didSet { if incognito != oldValue { updatePrivacy() } } }
     let services: ServiceContainer
     let history: KiviHistoryStore
     let speech: SpeechCapture
@@ -130,7 +127,7 @@ enum Page: String, CaseIterable {
     let dataDirectory: URL
     private var subscriptions = Set<AnyCancellable>()
     private var termBaseline = Set<UUID>(); private var shortcutBaseline = Set<UUID>()
-    private var privacyHistory = true; private var privacyLearning = false
+    private let privacy = KiviPrivacySession()
     private var toastTask: Task<Void, Never>?
     private var previousLiteral = false
     private var processing: Task<Void, Never>?
@@ -138,6 +135,7 @@ enum Page: String, CaseIterable {
     private var stateURL: URL { dataDirectory.appendingPathComponent("kivi-presentation.json") }
 
     init(services: ServiceContainer = .shared) {
+        incognito = privacy.isActive
         self.services = services; history = KiviHistoryStore(service: services.historyService); speech = SpeechCapture(services.dictationViewModel); dataDirectory = AppConstants.appSupportDirectory
         if let data = try? Data(contentsOf: stateURL), let state = try? JSONDecoder().decode(SavedState.self, from: data) { saved = state }
         let styleConfig = KiviStyleRouter.load()
@@ -151,9 +149,10 @@ enum Page: String, CaseIterable {
         services.dictationViewModel.$lastTranscribedText.compactMap { $0 }.receive(on: DispatchQueue.main).sink { [weak self] text in self?.draft = text }.store(in: &subscriptions)
         services.modelManagerService.objectWillChange.debounce(for: .milliseconds(150), scheduler: DispatchQueue.main).sink { [weak self] _ in self?.refreshEngineStatus() }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main).sink { [weak self] _ in
-            guard let self, incognito else { return }
-            if UserDefaults.standard.bool(forKey: UserDefaultsKeys.historyEnabled) { UserDefaults.standard.set(false, forKey: UserDefaultsKeys.historyEnabled) }
-            if UserDefaults.standard.bool(forKey: TargetAppCorrectionLearningService.localEnabledKey) { UserDefaults.standard.set(false, forKey: TargetAppCorrectionLearningService.localEnabledKey) }
+            guard let self else { return }
+            let literal = UserDefaults.standard.string(forKey: IntentTextPipeline.styleKey) == "literal"
+            if saved.literal != literal { previousLiteral = literal; saved.literal = literal }
+            if incognito { privacy.enforce() }
         }.store(in: &subscriptions)
         $saved.map(\.locale).removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] code in self?.services.settingsViewModel.languageSelection = .exact(code.components(separatedBy: "-")[0]) }.store(in: &subscriptions)
         refreshEngineStatus()
@@ -192,8 +191,16 @@ enum Page: String, CaseIterable {
         refreshShortcuts()
         return true
     }
-    func deleteTake(_ id: UUID) { _ = services.historyService.deleteRecord(withID: id) }
-    func clearHistory() { services.historyService.clearAll() }
+    @discardableResult func deleteTake(_ id: UUID) -> Bool {
+        do {
+            try history.delete(id: id)
+            notify("moved to recently deleted")
+            return true
+        } catch {
+            notify("couldn’t delete the take. try again.")
+            return false
+        }
+    }
 
     // Presentation-only save: never scans or mutates service-owned collections.
     @discardableResult func persist() -> Bool {
@@ -206,7 +213,16 @@ enum Page: String, CaseIterable {
             return true
         } catch { notify("Could not save: \(error.localizedDescription)"); return false }
     }
-    func notify(_ message: String) { toastTask?.cancel(); toast = message; toastTask = Task { try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { toast = nil } } }
+    func notify(_ message: String) { toast = message; scheduleToastDismissal(after: 6) }
+    /// Hovering pauses dismissal; leaving gives a short, fresh window to finish reading.
+    func holdToast(_ hovering: Bool) {
+        guard toast != nil else { return }
+        if hovering { toastTask?.cancel(); toastTask = nil } else { scheduleToastDismissal(after: 2) }
+    }
+    private func scheduleToastDismissal(after seconds: Double) {
+        toastTask?.cancel()
+        toastTask = Task { try? await Task.sleep(for: .seconds(seconds)); if !Task.isCancelled { toast = nil } }
+    }
     @discardableResult
     func copy(_ text: String) -> Bool {
         NSPasteboard.general.clearContents()
@@ -221,7 +237,7 @@ enum Page: String, CaseIterable {
     func cancelRecording() { services.dictationViewModel.kiviCancelRecording() }
     func processDraft() {
         guard processing == nil, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let raw = draft, privateTake = incognito
+        let raw = draft, privateTake = incognito, historyCapture = privacy.captureHistory()
         processing = Task { @MainActor in
             defer { processing = nil }
             do {
@@ -231,8 +247,9 @@ enum Page: String, CaseIterable {
                 let result = style == .literal ? raw : services.snippetService.applySnippets(to: styled.text)
                 guard draft == raw else { notify("Writing pad changed; the previous result was discarded."); return }
                 draft = result
-                if !privateTake && !incognito { _ = services.historyService.addRecord(rawText: raw, finalText: result, appName: "writing pad", appBundleIdentifier: Bundle.main.bundleIdentifier, durationSeconds: 0, language: "en", engineUsed: "typed", pipelineSteps: processed.steps + [styled.step].compactMap { $0 }) }
-                notify(privateTake || incognito ? "cleaned · incognito" : "cleaned and saved")
+                let wasPrivate = privateTake || incognito || historyCapture.generation != privacy.generation
+                let savedTake = privacy.canSaveHistory(historyCapture) && services.historyService.addRecord(rawText: raw, finalText: result, appName: "writing pad", appBundleIdentifier: Bundle.main.bundleIdentifier, durationSeconds: 0, language: "en", engineUsed: "typed", pipelineSteps: processed.steps + [styled.step].compactMap { $0 })
+                notify(wasPrivate ? "cleaned · incognito" : savedTake ? "cleaned and saved" : "cleaned")
             } catch { notify(error.localizedDescription) }
         }
     }
@@ -268,13 +285,10 @@ enum Page: String, CaseIterable {
         config.reset(app); storeStyles(config)
     }
     func applyStyle(_ style: WritingStyle) { openEditor(); IntentSelectionEditor.shared.instruction = "Rewrite in a \(style.mode) style. \(style.rules) Preserve all facts, names and numbers." }
-    func refreshModels() async { refreshEngineStatus() }
     private func updatePrivacy() {
-        if incognito { services.dictationViewModel.kiviMarkPrivateSession(); services.targetAppCorrectionLearningService.stopDetection(); privacyHistory = UserDefaults.standard.object(forKey: UserDefaultsKeys.historyEnabled) as? Bool ?? true; privacyLearning = UserDefaults.standard.bool(forKey: TargetAppCorrectionLearningService.localEnabledKey) }
-        UserDefaults.standard.set(incognito ? false : privacyHistory, forKey: UserDefaultsKeys.historyEnabled)
-        UserDefaults.standard.set(incognito ? false : privacyLearning, forKey: TargetAppCorrectionLearningService.localEnabledKey)
+        privacy.setActive(incognito)
+        if incognito { services.dictationViewModel.kiviMarkPrivateSession(); services.targetAppCorrectionLearningService.stopDetection() }
     }
-    func importTerms() { openAdvanced("dictionary") }
     func exportHistory() {
         let panel = NSSavePanel(); panel.nameFieldStringValue = "kivi-history.txt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -327,13 +341,14 @@ struct KiviRootHost: View {
 
     static func grouped(_ values: [LexiconEntry]) -> [LexiconEntry] {
         var result: [LexiconEntry] = []
+        var indices: [String: Int] = [:]
         for value in values {
-            if let index = result.firstIndex(where: { $0.written == value.written }) {
+            if let index = indices[value.written] {
                 if value.heard != value.written {
                     let previous = result[index].heard == value.written ? [] : [result[index].heard]
                     result[index].heard = (previous + [value.heard]).joined(separator: ", ")
                 }
-            } else { result.append(value) }
+            } else { indices[value.written] = result.count; result.append(value) }
         }
         return result
     }

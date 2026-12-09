@@ -189,7 +189,19 @@ func featuredAppLanguageRank(for code: String) -> Int? {
 struct InstalledApp: Identifiable, Hashable {
     let id: String // bundleIdentifier
     let name: String
-    let icon: NSImage?
+    private let path: String?
+    private let fixedIcon: NSImage?
+
+    init(id: String, name: String, icon: NSImage?) {
+        self.id = id; self.name = name; path = nil; fixedIcon = icon
+    }
+
+    /// The icon is looked up when a view first shows it, not for every installed app at launch.
+    init(id: String, name: String, path: String) {
+        self.id = id; self.name = name; self.path = path; fixedIcon = nil
+    }
+
+    @MainActor var icon: NSImage? { fixedIcon ?? path.map(InstalledAppIconCache.icon(forPath:)) }
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(id)
@@ -197,6 +209,19 @@ struct InstalledApp: Identifiable, Hashable {
 
     static func == (lhs: InstalledApp, rhs: InstalledApp) -> Bool {
         lhs.id == rhs.id
+    }
+}
+
+@MainActor
+enum InstalledAppIconCache {
+    private static var icons: [String: NSImage] = [:]
+
+    static func icon(forPath path: String) -> NSImage {
+        if let icon = icons[path] { return icon }
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        icon.size = NSSize(width: 24, height: 24)
+        icons[path] = icon
+        return icon
     }
 }
 
@@ -290,7 +315,7 @@ final class ProfilesViewModel: ObservableObject {
         self.textInsertionService = textInsertionService
         self.profiles = profileService.profiles
         setupBindings()
-        scanInstalledApps()
+        scanInstalledAppsInBackground()
     }
 
     var filteredApps: [InstalledApp] {
@@ -383,68 +408,12 @@ final class ProfilesViewModel: ObservableObject {
         )
     }
 
-    func saveProfile() {
-        if let profile = editingProfile {
-            profile.name = currentRuleName
-            profile.isEnabled = editorIsEnabled
-            profile.bundleIdentifiers = editorBundleIdentifiers
-            profile.urlPatterns = editorUrlPatterns
-            profile.inputLanguage = editorInputLanguage
-            profile.translationEnabled = editorTranslationEnabled
-            profile.translationTargetLanguage = editorTranslationTargetLanguage
-            profile.selectedTask = editorSelectedTask
-            profile.engineOverride = editorEngineOverride
-            profile.cloudModelOverride = editorCloudModelOverride
-            profile.promptActionId = editorPromptActionId
-            profile.memoryEnabled = editorMemoryEnabled
-            profile.outputFormat = editorOutputFormat
-            profile.inlineCommandsEnabled = editorInlineCommandsEnabled
-            profile.autoEnterEnabled = editorAutoEnterEnabled
-            profile.hotkey = editorHotkey
-            profile.priority = editorPriority
-            profileService.updateProfile(profile)
-        } else {
-            addProfile()
-        }
-        showingEditor = false
-    }
-
     func deleteProfile(_ profile: Profile) {
         profileService.deleteProfile(profile)
     }
 
-    func moveProfile(fromIndex: Int, toIndex: Int) {
-        guard fromIndex != toIndex,
-              profiles.indices.contains(fromIndex),
-              profiles.indices.contains(toIndex) else { return }
-
-        var reorderedProfiles = profiles
-        let movedProfile = reorderedProfiles.remove(at: fromIndex)
-        let insertionIndex = fromIndex < toIndex ? max(toIndex - 1, 0) : toIndex
-        reorderedProfiles.insert(movedProfile, at: insertionIndex)
-        profileService.reorderProfiles(reorderedProfiles)
-    }
-
     func toggleProfile(_ profile: Profile) {
         profileService.toggleProfile(profile)
-    }
-
-    func goToNextStep() {
-        guard canAdvanceFromCurrentStep else { return }
-        if let next = RuleEditorStep(rawValue: editorStep.rawValue + 1) {
-            editorStep = next
-        }
-    }
-
-    func goToPreviousStep() {
-        if let previous = RuleEditorStep(rawValue: editorStep.rawValue - 1) {
-            editorStep = previous
-        }
-    }
-
-    func updateRuleName(_ name: String) {
-        editorName = name
-        editorNameManuallyEdited = true
     }
 
     // MARK: - Editor
@@ -487,59 +456,6 @@ final class ProfilesViewModel: ObservableObject {
         showingEditor = true
     }
 
-    func prepareEditProfile(_ profile: Profile) {
-        editingProfile = profile
-        editorStep = .scope
-        editorIsEnabled = profile.isEnabled
-        showingAdvancedSettings = false
-        editorName = profile.name
-        editorNameManuallyEdited = true
-        editorBundleIdentifiers = profile.bundleIdentifiers
-        editorUrlPatterns = profile.urlPatterns
-        editorInputLanguage = profile.inputLanguage
-        editorTranslationEnabled = profile.translationEnabled
-        editorTranslationTargetLanguage = profile.translationTargetLanguage
-        editorSelectedTask = profile.selectedTask
-        editorEngineOverride = profile.engineOverride
-        // Validate cloudModelOverride against available plugin models
-        if let modelOverride = profile.cloudModelOverride,
-           let engineOverride = profile.engineOverride,
-           let plugin = PluginManager.shared.transcriptionEngine(for: engineOverride) {
-            let validIds = plugin.transcriptionModels.map(\.id)
-            editorCloudModelOverride = validIds.contains(modelOverride) ? modelOverride : nil
-        } else {
-            editorCloudModelOverride = profile.cloudModelOverride
-        }
-        editorPromptActionId = profile.promptActionId
-        editorMemoryEnabled = profile.memoryEnabled
-        editorOutputFormat = profile.outputFormat
-        editorInlineCommandsEnabled = profile.inlineCommandsEnabled
-        editorAutoEnterEnabled = profile.autoEnterEnabled
-        editorHotkey = profile.hotkey
-        editorHotkeyLabel = profile.hotkey.map { HotkeyService.displayName(for: $0) } ?? ""
-        editorPriority = profile.priority
-        urlPatternInput = ""
-        domainSuggestions = []
-        editorDetectedAppName = nil
-        editorDetectedBundleIdentifier = nil
-        editorDetectedURL = nil
-        editorDetectedDomain = nil
-        editorDetectedIsSupportedBrowser = false
-        showingWebsiteScope = !profile.urlPatterns.isEmpty
-        editorPromptActionWasPrefilled = false
-        loadAvailableDomains()
-        refreshEditorContext()
-        showingEditor = true
-    }
-
-    func toggleAppInEditor(_ bundleId: String) {
-        if editorBundleIdentifiers.contains(bundleId) {
-            editorBundleIdentifiers.removeAll { $0 == bundleId }
-        } else {
-            editorBundleIdentifiers.append(bundleId)
-        }
-    }
-
     func focusRules(usingPromptActionId promptActionId: String) {
         focusedPromptActionId = promptActionId
         showingEditor = false
@@ -567,8 +483,31 @@ final class ProfilesViewModel: ObservableObject {
 
     // MARK: - App Scanner
 
-    func scanInstalledApps() {
-        var apps: [String: InstalledApp] = [:]
+    private struct InstalledAppMetadata: Sendable {
+        let id: String
+        let name: String
+        let path: String
+    }
+
+    private var installedAppScan: Task<Void, Never>?
+
+    /// Reads application bundles off the main actor; this ran on the launch path (~30 ms).
+    /// Icons are looked up on the main actor only when a view displays them.
+    func scanInstalledAppsInBackground() {
+        installedAppScan?.cancel()
+        installedAppScan = Task { [weak self] in
+            let metadata = await Task.detached(priority: .utility) { Self.installedAppMetadata() }.value
+            guard !Task.isCancelled, let self else { return }
+            self.installedApps = Self.installedApps(from: metadata)
+        }
+    }
+
+    private static func installedApps(from metadata: [InstalledAppMetadata]) -> [InstalledApp] {
+        metadata.map { InstalledApp(id: $0.id, name: $0.name, path: $0.path) }
+    }
+
+    nonisolated private static func installedAppMetadata() -> [InstalledAppMetadata] {
+        var apps: [String: InstalledAppMetadata] = [:]
 
         let directories = [
             URL(fileURLWithPath: "/Applications"),
@@ -592,68 +531,18 @@ final class ProfilesViewModel: ObservableObject {
                 else { continue }
 
                 if apps[bundleId] == nil {
-                    let icon = NSWorkspace.shared.icon(forFile: url.path)
-                    icon.size = NSSize(width: 24, height: 24)
-                    apps[bundleId] = InstalledApp(id: bundleId, name: name, icon: icon)
+                    apps[bundleId] = InstalledAppMetadata(id: bundleId, name: name, path: url.path)
                 }
             }
         }
 
-        installedApps = apps.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        return apps.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     // MARK: - Domain Autocomplete
 
     func loadAvailableDomains() {
         availableDomains = historyService.uniqueDomains()
-    }
-
-    func filterDomainSuggestions() {
-        let query = urlPatternInput.lowercased().trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            domainSuggestions = []
-            return
-        }
-        domainSuggestions = availableDomains
-            .filter { $0.lowercased().contains(query) && !editorUrlPatterns.contains($0) }
-            .prefix(8)
-            .map { $0 }
-    }
-
-    func addUrlPattern() {
-        var input = urlPatternInput.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !input.isEmpty else { return }
-
-        // Strip protocol and path
-        if input.hasPrefix("https://") { input = String(input.dropFirst(8)) }
-        if input.hasPrefix("http://") { input = String(input.dropFirst(7)) }
-        if let slashIndex = input.firstIndex(of: "/") { input = String(input[..<slashIndex]) }
-        if input.hasPrefix("www.") { input = String(input.dropFirst(4)) }
-
-        guard !input.isEmpty, !editorUrlPatterns.contains(input) else {
-            urlPatternInput = ""
-            domainSuggestions = []
-            return
-        }
-
-        editorUrlPatterns.append(input)
-        showingWebsiteScope = true
-        urlPatternInput = ""
-        domainSuggestions = []
-    }
-
-    func selectDomainSuggestion(_ domain: String) {
-        guard !editorUrlPatterns.contains(domain) else { return }
-        editorUrlPatterns.append(domain)
-        urlPatternInput = ""
-        domainSuggestions = []
-        showingWebsiteScope = true
-    }
-
-    func addDetectedDomainToEditor() {
-        guard let domain = editorDetectedDomain, !editorUrlPatterns.contains(domain) else { return }
-        editorUrlPatterns.append(domain)
-        showingWebsiteScope = true
     }
 
     // MARK: - Helpers
@@ -780,14 +669,6 @@ final class ProfilesViewModel: ObservableObject {
             : parts.prefix(3).joined(separator: ", ")
     }
 
-    func ruleNarrative(for profile: Profile) -> String {
-        localizedAppText(
-            "When \(ruleContextSummary(bundleIdentifiers: profile.bundleIdentifiers, urlPatterns: profile.urlPatterns, hasManualOverride: profile.hotkey != nil)), TypeWhisper uses \(ruleBehaviorSummary(inputLanguage: profile.inputLanguage, translationEnabled: profile.translationEnabled, translationTargetLanguage: profile.translationTargetLanguage, promptActionId: profile.promptActionId, engineOverride: profile.engineOverride, outputFormat: profile.outputFormat, inlineCommandsEnabled: profile.inlineCommandsEnabled, autoEnterEnabled: profile.autoEnterEnabled)).",
-            de: "Wenn \(ruleContextSummary(bundleIdentifiers: profile.bundleIdentifiers, urlPatterns: profile.urlPatterns, hasManualOverride: profile.hotkey != nil)), nutzt TypeWhisper \(ruleBehaviorSummary(inputLanguage: profile.inputLanguage, translationEnabled: profile.translationEnabled, translationTargetLanguage: profile.translationTargetLanguage, promptActionId: profile.promptActionId, engineOverride: profile.engineOverride, outputFormat: profile.outputFormat, inlineCommandsEnabled: profile.inlineCommandsEnabled, autoEnterEnabled: profile.autoEnterEnabled)).",
-            ja: "\(ruleContextSummary(bundleIdentifiers: profile.bundleIdentifiers, urlPatterns: profile.urlPatterns, hasManualOverride: profile.hotkey != nil))のとき、TypeWhisperは\(ruleBehaviorSummary(inputLanguage: profile.inputLanguage, translationEnabled: profile.translationEnabled, translationTargetLanguage: profile.translationTargetLanguage, promptActionId: profile.promptActionId, engineOverride: profile.engineOverride, outputFormat: profile.outputFormat, inlineCommandsEnabled: profile.inlineCommandsEnabled, autoEnterEnabled: profile.autoEnterEnabled))を使用します。"
-        )
-    }
-
     var editorRuleNarrative: String {
         localizedAppText(
             "When \(ruleContextSummary(bundleIdentifiers: editorBundleIdentifiers, urlPatterns: editorUrlPatterns, hasManualOverride: editorHotkey != nil)), TypeWhisper uses \(ruleBehaviorSummary(inputLanguage: editorInputLanguage, translationEnabled: editorTranslationEnabled, translationTargetLanguage: editorTranslationTargetLanguage, promptActionId: editorPromptActionId, engineOverride: editorEngineOverride, outputFormat: editorOutputFormat, inlineCommandsEnabled: editorInlineCommandsEnabled, autoEnterEnabled: editorAutoEnterEnabled)).",
@@ -865,17 +746,6 @@ final class ProfilesViewModel: ObservableObject {
             bundleIdentifiers: editorBundleIdentifiers,
             urlPatterns: editorUrlPatterns,
             hasManualOverride: editorHotkey != nil
-        )
-    }
-
-    func manualOverrideSummary(for profile: Profile) -> String {
-        guard let hotkey = profile.hotkey else {
-            return localizedAppText("No manual override", de: "Keine manuelle Übersteuerung")
-        }
-        return localizedAppText(
-            "Manual override: \(HotkeyService.displayName(for: hotkey))",
-            de: "Manuelle Übersteuerung: \(HotkeyService.displayName(for: hotkey))",
-            ja: "手動上書き: \(HotkeyService.displayName(for: hotkey))"
         )
     }
 

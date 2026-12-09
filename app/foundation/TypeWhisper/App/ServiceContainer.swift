@@ -438,7 +438,7 @@ final class ServiceContainer: ObservableObject {
         }
         audioRecorderViewModel.reconcileSelectionWithAvailablePlugins()
         watchFolderViewModel.reconcileSelectionWithAvailablePlugins()
-        statisticsViewModel.refresh()
+        statisticsViewModel.invalidate()
 
         // Validate LLM provider selection against loaded plugins
         promptProcessingService.validateSelectionAfterPluginLoad()

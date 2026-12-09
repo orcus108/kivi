@@ -942,12 +942,10 @@ final class DictationViewModel: ObservableObject {
     }
 
     var needsMicPermission: Bool {
-        if AppConstants.isScreenshotAutomation { return false }
         return !audioRecordingService.hasMicrophonePermission
     }
 
     var needsAccessibilityPermission: Bool {
-        if AppConstants.isScreenshotAutomation { return false }
         return !textInsertionService.isAccessibilityGranted
     }
 
@@ -1017,25 +1015,6 @@ final class DictationViewModel: ObservableObject {
 
     func testingWaitForPostInsertionPersistence() async {
         await postInsertionPersistenceTask?.value
-    }
-
-    func prepareScreenshotIndicatorFixture(partialText: String = "") {
-        guard AppConstants.isScreenshotAutomation else { return }
-
-        indicatorStyle = .overlay
-        indicatorTheme = .classic
-        indicatorTranscriptPreviewEnabled = true
-        indicatorVisibleInScreenCaptures = true
-        notchIndicatorVisibility = .duringActivity
-        notchIndicatorLeftContent = .timer
-        notchIndicatorRightContent = .waveform
-        overlayPosition = .bottom
-        recordingDuration = 83
-        audioLevel = 0.46
-        activeRuleName = localizedAppText("Polish Dictation", de: "Diktat glätten")
-        isRecordingInputReady = true
-        state = .recording
-        self.partialText = partialText
     }
 #endif
 
@@ -1753,7 +1732,6 @@ final class DictationViewModel: ObservableObject {
         capture.completion(result)
     }
 
-
     func startSelectionInstruction() {
         guard state == .idle, let token = IntentSelectionEditor.shared.captureSelection(spoken: true) else { return }
         selectionInstructionToken = token
@@ -2412,7 +2390,7 @@ final class DictationViewModel: ObservableObject {
     }
 
     private func browserURLRequiredBeforeInsertion(bundleIdentifier: String?) -> Bool {
-        !IntentTextPipeline.rules().filter { !$0.host.isEmpty }.isEmpty
+        IntentTextPipeline.needsDestinationURL(bundleID: bundleIdentifier)
             || hasApplicableWebsiteWorkflow(bundleIdentifier: bundleIdentifier)
             || WorkflowOutputFormatResolver.isAutomaticFormat(effectiveOutputFormat)
             || effectiveActionPluginId != nil
@@ -2835,11 +2813,14 @@ final class DictationViewModel: ObservableObject {
                     cleanupAttempted = processed.usedAPI
                     intentSteps = processed.steps + ["Style: \(intentStyle.title)"]
                     intentCorrectionIDs = processed.correctionIDs
+                    // No AI rewrite here: Vedant chose instant paste over the ~1 s local-model style pass.
                     if intentStyle != .literal {
-                        let styled = await KiviStyleRouter.process(text, appName: activeApp.name, bundleID: activeApp.bundleId, protectedTerms: dictionaryService.vocabularyForPrompt(limit: .max))
-                        try Task.checkCancellation()
-                        text = styled.text
-                        if let step = styled.step { intentSteps.append(step) }
+                        // Habits the person approved from what Kivi noticed in their edits.
+                        let habits = KiviEditLearning.apply(text, destination: KiviEditLearning.destination(appName: activeApp.name, url: activeApp.url))
+                        if !habits.applied.isEmpty {
+                            text = habits.text
+                            intentSteps.append("Learned habits: " + habits.applied.map(\.rawValue).joined(separator: ", "))
+                        }
                     }
                 }
 
@@ -3163,6 +3144,7 @@ final class DictationViewModel: ObservableObject {
                     didTransferAccessibilityObservationLease = startTargetAppCorrectionLearningIfNeeded(
                         insertedText: insertedTextForCorrectionTracking,
                         baseline: targetAppCorrectionBaseline,
+                        destination: KiviEditLearning.destination(appName: activeApp.name, url: activeApp.url),
                         contributionContext: TargetAppCorrectionLearningService.isPrivateBuild ? nil : contributionContext,
                         accessibilityObservationLease: accessibilityObservationLease
                     )
@@ -3533,12 +3515,6 @@ final class DictationViewModel: ObservableObject {
                 )
             }
         }
-    }
-
-    private enum HedgedTranscriptionEvent {
-        case primary(Result<TranscriptionResult, Error>)
-        case fallback(Result<TranscriptionResult, Error>)
-        case fallbackSkipped
     }
 
     private enum HedgedTranscriptionOutcome {
@@ -4787,6 +4763,7 @@ final class DictationViewModel: ObservableObject {
     private func startTargetAppCorrectionLearningIfNeeded(
         insertedText: String,
         baseline: TextInsertionService.FocusedTextObservation?,
+        destination: String? = nil,
         contributionContext: CorrectionContributionContext?,
         accessibilityObservationLease: TargetAppAccessibilityObservationLease?
     ) -> Bool {
@@ -4804,6 +4781,7 @@ final class DictationViewModel: ObservableObject {
                 weak self,
                 baseline,
                 insertedText,
+                destination,
                 contributionContext,
                 shouldLearn,
                 accessibilityObservationLease
@@ -4819,6 +4797,10 @@ final class DictationViewModel: ObservableObject {
                 insertedText: insertedText,
                 baseline: baseline
             )
+            // Record the ending even when a newer take cancelled this observation.
+            if TargetAppCorrectionLearningService.isPrivateBuild, shouldLearn, let destination, let ending = result.takeEnding {
+                KiviEditLearning.record(destination: destination, inserted: insertedText, final: result.finalPassage, ending: ending)
+            }
             guard !Task.isCancelled else { return }
             self.targetAppCorrectionLearningTask = nil
             if let contributionContext,

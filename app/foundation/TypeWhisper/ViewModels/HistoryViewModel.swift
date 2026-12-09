@@ -508,10 +508,6 @@ final class HistoryViewModel: ObservableObject {
         reloadCurrentQuery()
     }
 
-    func selectRecord(_ record: TranscriptionRecord?) {
-        requestRecordSelection(record.map { [$0.id] } ?? [])
-    }
-
     func startEditing() {
         loadDraftForCurrentSelection(force: true)
     }
@@ -573,12 +569,6 @@ final class HistoryViewModel: ObservableObject {
         historyService.deleteRecords(records)
     }
 
-    func deleteSelectedRecords() {
-        let selected = selectedRecords
-        selectedRecordIDs = []
-        historyService.deleteRecords(selected)
-    }
-
     func clearAll() {
         selectedRecordIDs = []
         historyService.clearAll()
@@ -593,26 +583,12 @@ final class HistoryViewModel: ObservableObject {
         copyToClipboard(selectedRecords.map(\.displayText).joined(separator: "\n\n"))
     }
 
-    func exportRecord(_ record: TranscriptionRecord, format: HistoryExportFormat) {
-        exportRecords([record], format: format)
-    }
-
     func exportRecords(_ records: [TranscriptionRecord], format: HistoryExportFormat) {
         guard !records.isEmpty else { return }
         if records.count == 1, let record = records.first {
             HistoryExporter.saveToFile(record, format: format)
         } else {
             HistoryExporter.saveMultipleToFile(records, format: format)
-        }
-    }
-
-    func exportSelectedRecords(format: HistoryExportFormat) {
-        let selected = selectedRecords
-        guard !selected.isEmpty else { return }
-        if selected.count == 1, let record = selected.first {
-            HistoryExporter.saveToFile(record, format: format)
-        } else {
-            HistoryExporter.saveMultipleToFile(selected, format: format)
         }
     }
 
@@ -670,11 +646,6 @@ final class HistoryViewModel: ObservableObject {
         } onCancel: {
             comparison.cancel()
         }
-    }
-
-    func dismissCorrectionBanner() {
-        showCorrectionBanner = false
-        correctionSuggestions = []
     }
 
     static func applyFilters(

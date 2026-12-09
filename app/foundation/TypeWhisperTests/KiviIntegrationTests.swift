@@ -33,6 +33,100 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
     }
 }
 @MainActor final class KiviIntegrationTests: XCTestCase {
+    func testDestinationURLWaitHonoursManualModeRuleOrderAndAppScope() throws {
+        let defaults = makeDefaults()
+        let app = "test.editor"
+        let website = IntentDestinationRule(bundleID: "test.browser", host: "example.com", style: .document)
+        defaults.set(try JSONEncoder().encode([website]), forKey: IntentTextPipeline.rulesKey)
+        XCTAssertFalse(IntentTextPipeline.needsDestinationURL(bundleID: app, defaults: defaults))
+        XCTAssertTrue(IntentTextPipeline.needsDestinationURL(bundleID: "test.browser", defaults: defaults))
+        defaults.set("literal", forKey: IntentTextPipeline.styleKey)
+        XCTAssertFalse(IntentTextPipeline.needsDestinationURL(bundleID: "test.browser", defaults: defaults))
+        defaults.set("automatic", forKey: IntentTextPipeline.styleKey)
+        let fixed = IntentDestinationRule(bundleID: "test.browser", host: "", style: .standard)
+        defaults.set(try JSONEncoder().encode([fixed, website]), forKey: IntentTextPipeline.rulesKey)
+        XCTAssertFalse(IntentTextPipeline.needsDestinationURL(bundleID: "test.browser", defaults: defaults))
+        defaults.set(try JSONEncoder().encode([website, fixed]), forKey: IntentTextPipeline.rulesKey)
+        XCTAssertTrue(IntentTextPipeline.needsDestinationURL(bundleID: "test.browser", defaults: defaults))
+    }
+
+    func testIncognitoSurvivesRelaunchAndRestoresOriginalPreferences() {
+        let defaults = makeDefaults()
+        defaults.set(true, forKey: UserDefaultsKeys.historyEnabled)
+        defaults.set(true, forKey: TargetAppCorrectionLearningService.localEnabledKey)
+        let session = KiviPrivacySession(defaults: defaults)
+        session.setActive(true)
+        session.setActive(true)
+        XCTAssertFalse(defaults.bool(forKey: UserDefaultsKeys.historyEnabled))
+        XCTAssertFalse(defaults.bool(forKey: TargetAppCorrectionLearningService.localEnabledKey))
+        XCTAssertEqual(session.generation, 1)
+
+        let reopened = KiviPrivacySession(defaults: defaults)
+        XCTAssertTrue(reopened.isActive)
+        defaults.set(true, forKey: UserDefaultsKeys.historyEnabled)
+        reopened.enforce()
+        XCTAssertFalse(defaults.bool(forKey: UserDefaultsKeys.historyEnabled))
+        reopened.setActive(false)
+        XCTAssertTrue(defaults.bool(forKey: UserDefaultsKeys.historyEnabled))
+        XCTAssertTrue(defaults.bool(forKey: TargetAppCorrectionLearningService.localEnabledKey))
+        XCTAssertNil(defaults.object(forKey: KiviPrivacySession.key))
+        XCTAssertFalse(KiviPrivacySession(defaults: defaults).isActive)
+    }
+
+    func testIncognitoPreservesDisabledPreferencesAndTracksTransientPrivacy() {
+        let defaults = makeDefaults()
+        defaults.set(false, forKey: UserDefaultsKeys.historyEnabled)
+        defaults.set(false, forKey: TargetAppCorrectionLearningService.localEnabledKey)
+        let session = KiviPrivacySession(defaults: defaults)
+        session.setActive(false)
+        XCTAssertFalse(defaults.bool(forKey: UserDefaultsKeys.historyEnabled))
+        session.setActive(true)
+        let captured = session.generation
+        session.setActive(false)
+        XCTAssertFalse(defaults.bool(forKey: UserDefaultsKeys.historyEnabled))
+        XCTAssertFalse(defaults.bool(forKey: TargetAppCorrectionLearningService.localEnabledKey))
+        session.setActive(true)
+        session.setActive(false)
+        XCTAssertNotEqual(captured, session.generation)
+    }
+
+    func testTypedHistoryHonoursCaptureAndCompletionPrivacy() {
+        let defaults = makeDefaults()
+        defaults.set(true, forKey: UserDefaultsKeys.historyEnabled)
+        let session = KiviPrivacySession(defaults: defaults)
+        let normal = session.captureHistory()
+        XCTAssertTrue(session.canSaveHistory(normal))
+        defaults.set(false, forKey: UserDefaultsKeys.historyEnabled)
+        XCTAssertFalse(session.canSaveHistory(normal))
+        let disabled = session.captureHistory()
+        defaults.set(true, forKey: UserDefaultsKeys.historyEnabled)
+        XCTAssertFalse(session.canSaveHistory(disabled))
+        session.setActive(true)
+        let privateCapture = session.captureHistory()
+        session.setActive(false)
+        XCTAssertFalse(session.canSaveHistory(normal), "Entering and leaving Incognito during processing still protects the take")
+        XCTAssertFalse(session.canSaveHistory(privateCapture))
+        XCTAssertTrue(session.canSaveHistory(session.captureHistory()))
+    }
+
+    func testDetailDeletionUsesRecoverableHistoryAndReportsMissingTakes() throws {
+        let directory = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(directory) }
+        let service = HistoryService(appSupportDirectory: directory, eventEmitter: { _ in })
+        let id = UUID()
+        XCTAssertTrue(service.addRecord(id: id, rawText: "original", finalText: "saved fixture",
+                                        appName: "Test App", appBundleIdentifier: nil,
+                                        durationSeconds: 1, language: "en", engineUsed: "test"))
+        let feed = KiviHistoryStore(service: service)
+        try feed.delete(id: id)
+        XCTAssertNil(service.record(withID: id))
+        XCTAssertEqual(try feed.recentlyDeleted().map(\.id), [id])
+        let reopened = HistoryService(appSupportDirectory: directory, eventEmitter: { _ in })
+        try reopened.restoreKiviTake(id: id)
+        XCTAssertEqual(reopened.record(withID: id)?.finalText, "saved fixture")
+        XCTAssertThrowsError(try feed.delete(id: UUID()))
+    }
+
     private struct HistoryFixture: Encodable {
         var version = 1
         var records: [KiviTalkChangeRecord]
@@ -357,7 +451,8 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         editor.string = ""
         editor.reportHeight()
         try await Task.sleep(for: .milliseconds(20))
-        XCTAssertEqual(height, 54)
+        XCTAssertGreaterThanOrEqual(height, 26)
+        XCTAssertLessThan(height, 40, "An empty field is a single line, like a messaging app")
     }
 
     func testChatRetryPreservesNextDraftAndDoesNotDuplicateUserMessage() async throws {
@@ -385,7 +480,7 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         conversation.draft = "Next unsent thought."
         XCTAssertFalse(conversation.canSend)
         conversation.stop()
-        XCTAssertEqual(conversation.notice, "Stopped. Nothing was saved.")
+        XCTAssertEqual(conversation.notice, "okay, stopped. nothing was saved.")
         XCTAssertTrue(conversation.canRetry)
         XCTAssertTrue(conversation.canSend)
         try await Task.sleep(for: .milliseconds(120))
@@ -478,6 +573,240 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
     }
 
+    func testTalkEditingAndRevertingSampleStillRequiresNewPreview() async throws {
+        let conversation = KiviTalkConversation(planner: KiviFakeTalkPlanner(value: talkReply()), editor: KiviFakeEditor(text: "Monday."), defaults: makeDefaults())
+        conversation.draft = "Keep my wording in Claude."
+        conversation.send(); try await waitForTalk(conversation)
+        conversation.preview(); try await waitForTalk(conversation)
+        let original = conversation.sample
+        XCTAssertTrue(conversation.canApply)
+        conversation.sample = "Changed example."
+        conversation.sample = original
+        XCTAssertNil(conversation.previewedSample)
+        XCTAssertTrue(conversation.previews.isEmpty)
+        XCTAssertFalse(conversation.canApply)
+    }
+
+    func testTalkSettingsDriftDisablesSaveAndRefreshPreservesLatestRules() async throws {
+        for global in [false, true] {
+            let defaults = makeDefaults()
+            let conversation = KiviTalkConversation(planner: KiviFakeTalkPlanner(value: talkReply()), editor: KiviFakeEditor(text: "Monday."), defaults: defaults)
+            conversation.draft = "Keep my wording in Claude."
+            conversation.send(); try await waitForTalk(conversation)
+            conversation.preview(); try await waitForTalk(conversation)
+            XCTAssertTrue(conversation.canApply)
+            let revision = conversation.historyRevision
+            if global { KiviGlobalRules.save([.init(text: "Keep numbers.")], defaults: defaults) }
+            else {
+                var config = KiviStyleRouter.load(defaults: defaults)
+                config.styles[0].rules = "A newer group instruction."
+                defaults.set(try JSONEncoder().encode(config), forKey: KiviStyleRouter.key)
+            }
+            conversation.refreshChanges()
+            XCTAssertGreaterThan(conversation.historyRevision, revision)
+            XCTAssertFalse(conversation.canApply)
+            XCTAssertFalse(conversation.proposalIsCurrent)
+            conversation.refreshProposal()
+            XCTAssertTrue(conversation.proposalIsCurrent)
+            XCTAssertFalse(conversation.canApply)
+            XCTAssertTrue(conversation.previews.isEmpty)
+            if global { XCTAssertEqual(conversation.proposal?.rules.first?.text, "Keep numbers.") }
+            else { XCTAssertEqual(conversation.proposal?.configuration.styles[0].rules, "A newer group instruction.") }
+        }
+    }
+
+    func testEditFailedRequestReplacesUnresolvedTurnWithoutConsumingNextDraft() async throws {
+        let conversation = KiviTalkConversation(planner: KiviRecoveringTalkPlanner(), defaults: makeDefaults())
+        conversation.draft = "Original request."
+        conversation.send(); try await waitForTalk(conversation)
+        conversation.draft = "A next draft."
+        conversation.editFailedRequest()
+        XCTAssertEqual(conversation.messages.count, 1)
+        XCTAssertEqual(conversation.draft, "A next draft.")
+        conversation.draft = ""
+        conversation.editFailedRequest()
+        XCTAssertEqual(conversation.draft, "Original request.")
+        XCTAssertTrue(conversation.messages.isEmpty)
+        XCTAssertFalse(conversation.canRetry)
+        conversation.draft += " Edited."
+        conversation.send(); try await waitForTalk(conversation)
+        XCTAssertEqual(conversation.messages.filter { $0.role == "user" }.map(\.text), ["Original request. Edited."])
+    }
+
+    func testRecoverUnreadableChatHistoryBacksUpExactBytesAndSavesCurrentDraft() {
+        for draft in ["", "A synthetic unsaved draft."] {
+            let defaults = makeDefaults()
+            let key = "kiviForYouChatsV1"
+            let original = Data("unreadable synthetic archive".utf8)
+            defaults.set(original, forKey: key)
+            let conversation = KiviTalkConversation(defaults: defaults)
+            conversation.draft = draft
+            conversation.recoverChatHistory()
+            XCTAssertNil(conversation.chatError)
+            let backup = defaults.dictionaryRepresentation().first { $0.key.hasPrefix(key + ".unreadable.") }
+            XCTAssertEqual(backup?.value as? Data, original)
+            let reloaded = KiviTalkConversation(defaults: defaults)
+            XCTAssertNil(reloaded.chatError)
+            XCTAssertEqual(reloaded.draft, draft)
+            XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
+        }
+    }
+
+    func testChatArchiveRejectsDuplicateMessageIDsAndUnexpectedRolesWithoutOverwrite() throws {
+        let message = KiviTalkMessage(role: "user", text: "Synthetic request")
+        for messages in [[message, message], [.init(role: "system", text: "Invalid archived role")]] {
+            let defaults = makeDefaults()
+            let chat = KiviTalkChat(id: UUID(), updatedAt: Date(), messages: messages, draft: "", sample: "", preference: nil)
+            let data = try JSONEncoder().encode(KiviTalkChat.Archive(activeID: chat.id, chats: [chat]))
+            defaults.set(data, forKey: "kiviForYouChatsV1")
+            let conversation = KiviTalkConversation(defaults: defaults)
+            XCTAssertNotNil(conversation.chatError)
+            conversation.draft = "New draft"
+            XCTAssertEqual(defaults.data(forKey: "kiviForYouChatsV1"), data)
+        }
+    }
+
+    func testHistoryReconcilesModernRemovalWithAbsentSourceAndTarget() throws {
+        let defaults = makeDefaults()
+        var before = KiviStyleConfiguration()
+        before.styles[0].rules = "Original setting"
+        var record = KiviTalkChangeRecord(id: UUID(), date: Date(), apps: ["Claude"], instructions: "Synthetic preference", before: try JSONEncoder().encode(before), after: Data("synthetic after".utf8), state: .undoing)
+        record.removing = true
+        record.undoSource = nil; record.undoTarget = nil
+        defaults.set(try JSONEncoder().encode(HistoryFixture(records: [record])), forKey: KiviTalkChangeHistory.key)
+        XCTAssertEqual(try KiviTalkChangeHistory.load(defaults: defaults).first?.state, .removed)
+        record.state = .undoing; record.undoTarget = try JSONEncoder().encode(KiviStyleConfiguration())
+        defaults.set(record.undoTarget, forKey: KiviStyleRouter.key)
+        defaults.set(try JSONEncoder().encode(HistoryFixture(records: [record])), forKey: KiviTalkChangeHistory.key)
+        XCTAssertEqual(try KiviTalkChangeHistory.load(defaults: defaults).first?.state, .removed)
+        defaults.removeObject(forKey: KiviStyleRouter.key)
+        record.state = .undoing
+        defaults.set(try JSONEncoder().encode(HistoryFixture(records: [record])), forKey: KiviTalkChangeHistory.key)
+        XCTAssertEqual(try KiviTalkChangeHistory.load(defaults: defaults).first?.state, .saved)
+    }
+
+    func testTalkShorterPreferenceIsNotMistakenForSubstringDuplicate() throws {
+        let defaults = makeDefaults()
+        _ = try KiviTalkChanges.apply(KiviTalkChanges.propose(talkReply(apps: ["Claude"], instructions: "Keep my wording and all filler words."), defaults: defaults), defaults: defaults)
+        let next = try KiviTalkChanges.propose(talkReply(apps: ["Claude"], instructions: "Keep my wording"), defaults: defaults)
+        XCTAssertTrue(next.configuration.overrides["Claude"]!.rules.hasSuffix("Latest preference (wins conflicts with older app instructions): Keep my wording"))
+    }
+
+    func testComposerTabDoesNotInsertTabIntoRequest() {
+        let editor = KiviTalkComposer.ComposerTextView(frame: .zero)
+        editor.string = "Synthetic draft"
+        for flags: NSEvent.ModifierFlags in [[], [.shift]] {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!
+            editor.keyDown(with: event)
+            XCTAssertEqual(editor.string, "Synthetic draft")
+        }
+    }
+
+    func testPresentedProposalIsPassedToFollowUpPlannerAndSurvivesReload() async throws {
+        let defaults = makeDefaults()
+        let reply = talkReply(instructions: "Keep all filler words. Use short paragraphs.", mode: "casual")
+        let conversation = KiviTalkConversation(planner: KiviFakeTalkPlanner(value: reply), defaults: defaults)
+        conversation.draft = "Keep my wording in Claude."
+        conversation.send(); try await waitForTalk(conversation)
+        let reloaded = KiviTalkConversation(defaults: defaults)
+        let messages = KiviTalkLocalPlanner.messages(reloaded.messages, context: "")
+        XCTAssertTrue(messages.last!["content"]!.contains(reply.instructions))
+        XCTAssertTrue(messages.last!["content"]!.contains("tone: casual"))
+        XCTAssertEqual(reloaded.messages.last?.preference, reply)
+        XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
+    }
+
+    func testSwitchingComposerChatClearsUndoWhileSameChatKeepsUndo() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        let editor = KiviTalkComposer.ComposerTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 100))
+        editor.allowsUndo = true
+        window.contentView?.addSubview(editor)
+        window.makeFirstResponder(editor)
+        let first = UUID()
+        let coordinator = KiviTalkComposer(text: .constant("First chat"), focused: .constant(false), height: .constant(54), contentID: first, onSend: {}).makeCoordinator()
+        coordinator.updateText(editor)
+        editor.insertText(" edit", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        XCTAssertTrue(editor.undoManager?.canUndo == true)
+        coordinator.parent = KiviTalkComposer(text: .constant(editor.string), focused: .constant(false), height: .constant(54), contentID: first, onSend: {})
+        coordinator.updateText(editor)
+        XCTAssertTrue(editor.undoManager?.canUndo == true)
+        coordinator.parent = KiviTalkComposer(text: .constant("Second chat"), focused: .constant(false), height: .constant(54), contentID: UUID(), onSend: {})
+        coordinator.updateText(editor)
+        XCTAssertFalse(editor.undoManager?.canUndo == true)
+        XCTAssertEqual(editor.string, "Second chat")
+        window.orderOut(nil)
+    }
+
+    func testSpokenDraftCollisionIsRecoverableAndNeverSentAsConversationContext() throws {
+        let defaults = makeDefaults()
+        let conversation = KiviTalkConversation(defaults: defaults)
+        conversation.draft = "A changed draft."
+        conversation.acceptVoiceText("Unsent synthetic speech.", draftBefore: "An earlier draft.")
+        XCTAssertEqual(conversation.draft, "A changed draft.")
+        XCTAssertEqual(conversation.recoveredVoiceText, "Unsent synthetic speech.")
+        XCTAssertTrue(conversation.messages.isEmpty)
+        XCTAssertFalse(KiviTalkLocalPlanner.messages(conversation.messages, context: "").contains { $0["content"]?.contains("Unsent synthetic speech") == true })
+        let reloaded = KiviTalkConversation(defaults: defaults)
+        XCTAssertEqual(reloaded.recoveredVoiceText, "Unsent synthetic speech.")
+        reloaded.acceptVoiceText("A second collided take.", draftBefore: "Changed elsewhere.")
+        XCTAssertEqual(reloaded.recoveredVoiceText, "Unsent synthetic speech.\n\nA second collided take.")
+        reloaded.useRecoveredVoiceText()
+        XCTAssertEqual(reloaded.draft, "A changed draft. Unsent synthetic speech.\n\nA second collided take.")
+        XCTAssertNil(reloaded.recoveredVoiceText)
+        XCTAssertTrue(reloaded.messages.isEmpty)
+        reloaded.acceptVoiceText("Another unsent take.", draftBefore: "Different")
+        reloaded.dismissRecoveredVoiceText()
+        XCTAssertNil(reloaded.recoveredVoiceText)
+        XCTAssertEqual(reloaded.draft, "A changed draft. Unsent synthetic speech.\n\nA second collided take.")
+    }
+
+    func testOldMessagesDecodeWithoutProposalMetadata() throws {
+        let data = try JSONSerialization.data(withJSONObject: ["id": UUID().uuidString, "role": "assistant", "text": "An older response."])
+        let message = try JSONDecoder().decode(KiviTalkMessage.self, from: data)
+        XCTAssertNil(message.preference)
+        XCTAssertEqual(message.planningContent, message.text)
+    }
+
+    func testReadOnlyEditorRejectsContextMenuMutations() {
+        let editor = KiviTalkComposer.ComposerTextView(frame: .zero)
+        editor.allowsUndo = true
+        editor.string = "Synthetic example"
+        editor.insertText(" edited", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        let unchanged = editor.string
+        editor.isEditable = false
+        for action in ["undo", "redo", "cut", "paste"] {
+            editor.performTextAction(action)
+            XCTAssertEqual(editor.string, unchanged)
+        }
+    }
+
+    func testProgrammaticDraftReplacementDropsStaleUndoOperations() {
+        let editor = KiviTalkComposer.ComposerTextView(frame: .zero)
+        editor.allowsUndo = true
+        let chatID = UUID()
+        let coordinator = KiviTalkComposer(text: .constant("A long synthetic request"), focused: .constant(false), height: .constant(54), contentID: chatID, onSend: {}).makeCoordinator()
+        coordinator.updateText(editor)
+        editor.insertText(" edited", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        XCTAssertTrue(editor.undoManager?.canUndo == true)
+        coordinator.parent = KiviTalkComposer(text: .constant(""), focused: .constant(false), height: .constant(54), contentID: chatID, onSend: {})
+        coordinator.updateText(editor)
+        XCTAssertFalse(editor.undoManager?.canUndo == true)
+        editor.performTextAction("undo")
+        XCTAssertEqual(editor.string, "")
+    }
+
+    func testExampleEditorReturnAddsNewlineInsteadOfSending() {
+        let editor = KiviTalkComposer.ComposerTextView(frame: .zero)
+        editor.isExample = true
+        editor.string = "Before example"
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        var sends = 0
+        editor.onSend = { sends += 1 }
+        editor.keyDown(with: returnEvent())
+        XCTAssertEqual(sends, 0)
+        XCTAssertEqual(editor.string, "Before example\n")
+    }
+
     private func waitForTalk(_ conversation: KiviTalkConversation) async throws {
         for _ in 0..<200 {
             if !conversation.busy { return }
@@ -492,10 +821,9 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         conversation.draft = "Keep my wording in the ChatGPT and Claude Mac apps."
         conversation.send(); try await waitForTalk(conversation)
         XCTAssertNotNil(conversation.proposal)
-        XCTAssertFalse(conversation.canApply)
-        XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
-        conversation.preview(); try await waitForTalk(conversation)
+        // The example previews by itself, but nothing is written until Save.
         XCTAssertTrue(conversation.canApply)
+        XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
         conversation.sample = "A different example."
         XCTAssertFalse(conversation.canApply)
         conversation.preview(); try await waitForTalk(conversation)
@@ -538,10 +866,56 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         let conversation = KiviTalkConversation(planner: KiviFakeTalkPlanner(value: talkReply()), editor: KiviFakeEditor(text: "", fails: true), defaults: defaults)
         conversation.draft = "Keep my wording in Claude."
         conversation.send(); try await waitForTalk(conversation)
-        conversation.preview(); try await waitForTalk(conversation)
-        XCTAssertNotNil(conversation.error)
+        XCTAssertNotNil(conversation.previewError)
+        XCTAssertNil(conversation.error)
         XCTAssertFalse(conversation.canApply)
         XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
+    }
+
+    func testTalkProposalPreviewsItsOwnExampleAutomatically() async throws {
+        let defaults = makeDefaults()
+        let reply = talkReply(apps: ["Claude"])
+        let conversation = KiviTalkConversation(planner: KiviFakeTalkPlanner(value: reply), editor: KiviFakeEditor(text: "Ship it Friday."), defaults: defaults)
+        conversation.draft = "Keep my wording in Claude."
+        conversation.send(); try await waitForTalk(conversation)
+        XCTAssertEqual(conversation.sample, KiviTalkConversation.defaultSample)
+        XCTAssertEqual(conversation.previews["Claude"], "Ship it Friday.")
+        XCTAssertTrue(conversation.canApply)
+        XCTAssertEqual(conversation.messages.last?.text, "ooh, easy one. here's what I'd do in Claude 👇")
+        XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
+        conversation.apply()
+        XCTAssertEqual(conversation.messages.last?.text, "saved! your next Claude dictation will follow this 🙌")
+    }
+
+    func testTalkToneChangesUseAContrastingExample() async throws {
+        let reply = talkReply(apps: ["Claude"], mode: "casual")
+        let conversation = KiviTalkConversation(planner: KiviFakeTalkPlanner(value: reply), editor: KiviFakeEditor(text: "I'll send it Friday."), defaults: makeDefaults())
+        conversation.draft = "Make Claude casual."
+        conversation.send(); try await waitForTalk(conversation)
+        XCTAssertEqual(conversation.sample, KiviTalkConversation.contrastingExample(for: "casual"))
+        XCTAssertNil(KiviTalkConversation.contrastingExample(for: "natural"))
+    }
+
+    func testTalkDismissLeavesNothingSaved() async throws {
+        let defaults = makeDefaults()
+        let conversation = KiviTalkConversation(planner: KiviFakeTalkPlanner(value: talkReply()), editor: KiviFakeEditor(text: "x"), defaults: defaults)
+        conversation.draft = "Keep my wording in Claude."
+        conversation.send(); try await waitForTalk(conversation)
+        conversation.discardProposal()
+        XCTAssertNil(conversation.proposal)
+        XCTAssertFalse(conversation.busy)
+        XCTAssertNil(defaults.data(forKey: KiviStyleRouter.key))
+    }
+
+    func testEditorRuntimeFindsInstalledModelManifest() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let manifest = folder.appendingPathComponent("manifests/registry.ollama.ai/library/qwen3")
+        try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertFalse(KiviLocalEditorRuntime.modelIsInstalled("qwen3:1.7b", in: folder.path))
+        FileManager.default.createFile(atPath: manifest.appendingPathComponent("1.7b").path, contents: Data())
+        XCTAssertTrue(KiviLocalEditorRuntime.modelIsInstalled("qwen3:1.7b", in: folder.path))
+        XCTAssertFalse(KiviLocalEditorRuntime.modelIsInstalled("qwen3", in: folder.path))
     }
 
     private func talkReply(apps: [String] = ["ChatGPT", "Claude"], instructions: String = "Keep my wording. Fix punctuation only.", mode: String = "natural") -> KiviTalkReply {
@@ -667,6 +1041,13 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         XCTAssertThrowsError(try KiviTalkGroqPlanner.decode(data("stop", nil)))
         XCTAssertThrowsError(try KiviTalkGroqPlanner.decode(data("stop", "not JSON")))
         XCTAssertThrowsError(try KiviTalkGroqPlanner.decode(Data("{\"choices\":[]}".utf8)))
+        let schemaMiss = Data(#"{"error":{"message":"Failed to generate JSON.","type":"invalid_request_error","code":"json_validate_failed","failed_generation":"synthetic"}}"#.utf8)
+        XCTAssertEqual(KiviTalkGroqPlanner.errorCode(schemaMiss), "json_validate_failed")
+        XCTAssertTrue(KiviTalkGroqPlanner.isTransient(status: 400, code: "json_validate_failed"))
+        XCTAssertTrue(KiviTalkGroqPlanner.isTransient(status: 503, code: nil))
+        XCTAssertFalse(KiviTalkGroqPlanner.isTransient(status: 400, code: "invalid_request_error"))
+        XCTAssertFalse(KiviTalkGroqPlanner.isTransient(status: 429, code: "rate_limit_exceeded"))
+        XCTAssertNil(KiviTalkGroqPlanner.errorCode(Data("not JSON".utf8)))
     }
 
     func testTalkProviderSelectionPersistsWithoutChangingWritingRules() {
@@ -725,7 +1106,6 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         XCTAssertTrue(KiviSettingsSection.allCases.allSatisfy { $0.matches("  ") })
         XCTAssertFalse(KiviSettingsSection.allCases.contains { $0.matches("no-such-setting-fixture") })
     }
-
 
     func testPendingRecoveryKeepsExactTextAcrossLaterTakesAndResolvesIndependently() {
         var queue = KiviPendingRecovery()
@@ -942,7 +1322,12 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         XCTAssertEqual([cycle.current.0, cycle.current.1, cycle.current.2], [reset.current.0, reset.current.1, reset.current.2])
     }
 
-    private func makeDefaults() -> UserDefaults { UserDefaults(suiteName: "KiviIntegrationTests.\(UUID())")! }
+    private func makeDefaults() -> UserDefaults {
+        let suite = "KiviIntegrationTests.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        return defaults
+    }
     func testUnconfiguredStyleDoesNotChangeFoundationBehavior() async {
         let defaults = makeDefaults()
         let result = await KiviStyleRouter.process("Keep ₹500 and Tuesday.", appName: "Mail", bundleID: "com.apple.mail", protectedTerms: [], defaults: defaults, client: KiviFakeEditor(text: "must not run"))
@@ -1021,6 +1406,27 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         XCTAssertNotNil(KiviGlobalRules.validation(" use SHORT sentences ", editing: nil, rules: [rule]))
         XCTAssertNil(KiviGlobalRules.validation(rule.text, editing: rule.id, rules: [rule]))
         XCTAssertNotNil(KiviGlobalRules.validation(String(repeating: "a", count: 501), editing: nil, rules: []))
+    }
+    func testPausedGlobalRulesStaySavedButAreNotApplied() async {
+        let defaults = makeDefaults()
+        let rules = [KiviGlobalRule(text: "Fix grammar"), KiviGlobalRule(text: "Write numbers as digits")]
+        KiviGlobalRules.save(rules, defaults: defaults)
+        let editor = KiviGlobalRulesEditor(defaults: defaults)
+        editor.setEnabled(rules[0], false)
+        XCTAssertEqual(KiviGlobalRules.load(defaults: defaults).count, 2)
+        XCTAssertEqual(KiviGlobalRules.active(defaults: defaults).map(\.text), ["Write numbers as digits"])
+        editor.setEnabled(rules[1], false)
+        let result = await KiviStyleRouter.process("I is ready.", appName: "Unknown", bundleID: nil, protectedTerms: [], defaults: defaults, client: KiviFakeEditor(text: "I am ready."))
+        XCTAssertEqual(result.text, "I is ready.")
+        XCTAssertNil(result.step)
+        editor.remove(editor.rules[0]); editor.undo()
+        XCTAssertFalse(KiviGlobalRules.load(defaults: defaults)[0].enabled)
+    }
+    func testGlobalRulesSavedBeforePausingExistedLoadAsOn() {
+        let defaults = makeDefaults()
+        let id = UUID()
+        defaults.set(Data(#"[{"id":"\#(id.uuidString)","text":"Use short sentences"}]"#.utf8), forKey: KiviGlobalRules.key)
+        XCTAssertEqual(KiviGlobalRules.load(defaults: defaults), [KiviGlobalRule(id: id, text: "Use short sentences", enabled: true)])
     }
     func testSavedCategoryIsResolvedAfterReload() {
         let defaults = makeDefaults()
@@ -1102,7 +1508,6 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         XCTAssertEqual(result.text, "Send Rohaan ₹500.")
     }
     func testSavedPresentationCannotDuplicatePrivateTextStores() throws {
-        let defaults = makeDefaults()
         var state = SavedState()
         state.takes = [Take(id: UUID(), date: Date(), raw: "private original", text: "private result", source: "sample", isSpeech: false)]
         state.terms = [.init(heard: "private alias", written: "private spelling")]
@@ -1260,8 +1665,8 @@ private final class KiviJournalFailDefaults: UserDefaults, @unchecked Sendable {
         XCTAssertEqual(home.sections.flatMap(\.takes).count, 125)
         home.deactivate()
         XCTAssertEqual(store.search, "raw 124")
-        let summary = try await service.kiviSummary(now: now)
-        XCTAssertEqual(summary.sources, ["Test App", "writing pad"])
+        let sources = try await service.kiviSources()
+        XCTAssertEqual(sources, ["Test App", "writing pad"])
         let destination = directory.appendingPathComponent("export.txt")
         try await service.exportKiviHistory(to: destination)
         let exported = try String(contentsOf: destination, encoding: .utf8)
@@ -1507,7 +1912,6 @@ extension KiviIntegrationTests {
     }
 }
 
-
 extension KiviIntegrationTests {
     func testDemoInsightsFillsEntireWeekAboveMinimumWithoutMutatingInput() {
         let calendar = Calendar(identifier: .gregorian)
@@ -1531,5 +1935,41 @@ extension KiviIntegrationTests {
 
     func testDemoInsightsDoesNotInventBaselineWithoutOlderActivity() {
         XCTAssertTrue(KiviInsightDemo.applying(to: []).isEmpty)
+    }
+}
+
+/// Renders the shared component gallery in both appearances. Set KIVI_GALLERY_DIR to keep
+/// the PNGs for review; otherwise they go to a temporary directory and only size is checked.
+@MainActor final class KiviDesignGallerySnapshotTests: XCTestCase {
+    func testGalleryRendersInBothAppearances() throws {
+        let directory = ProcessInfo.processInfo.environment["KIVI_GALLERY_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("kivi-gallery")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for dark in [false, true] {
+            let data = try XCTUnwrap(KiviGallerySnapshot.png(dark: dark))
+            XCTAssertGreaterThan(data.count, 20_000, "gallery rendered empty")
+            try data.write(to: directory.appendingPathComponent(dark ? "gallery-dark.png" : "gallery-light.png"))
+        }
+    }
+}
+
+/// Renders each main page at a typical window size for visual review. Only runs when
+/// KIVI_GALLERY_DIR is set, because it uses the host app's live model.
+@MainActor final class KiviPageSnapshotTests: XCTestCase {
+    func testRenderMainPages() async throws {
+        guard let path = ProcessInfo.processInfo.environment["KIVI_GALLERY_DIR"] else { throw XCTSkip("set KIVI_GALLERY_DIR to render pages") }
+        let directory = URL(fileURLWithPath: path)
+        let model = AppModel.shared
+        let original = model.page
+        defer { model.page = original }
+        for page in [Page.record, .talk, .insights, .dictionary, .shortcuts, .styles, .settings] {
+            model.page = page
+            try await Task.sleep(nanoseconds: 600_000_000)
+            for dark in [false, true] {
+                let view = RootView().environmentObject(model)
+                let data = try XCTUnwrap(KiviGallerySnapshot.png(view, dark: dark, size: CGSize(width: 1280, height: 820), scale: 1.5))
+                try data.write(to: directory.appendingPathComponent("page-\(page)-\(dark ? "dark" : "light").png"))
+            }
+        }
     }
 }

@@ -5,7 +5,6 @@ struct KiviHistorySummary: Sendable, Equatable {
     var todayWords = 0
     var todayCount = 0
     var topSource: String?
-    var sources: [String] = []
     var caption: String { "\(todayCount) today" + (topSource.map { " · mostly \($0.lowercased())" } ?? "") }
 }
 
@@ -57,8 +56,12 @@ struct KiviTakeSection: Identifiable, Equatable {
         updateSummary()
     }
     func delete(_ take: Take) throws {
-        try service.moveKiviTakeToTrash(id: take.id)
-        loaded.removeAll { $0.id == take.id }
+        try delete(id: take.id)
+    }
+
+    func delete(id: UUID) throws {
+        try service.moveKiviTakeToTrash(id: id)
+        loaded.removeAll { $0.id == id }
         sections = KiviTakeSection.group(loaded)
         recordsChanged()
     }
@@ -71,7 +74,13 @@ struct KiviTakeSection: Identifiable, Equatable {
     func recentlyDeleted() throws -> [Take] { try service.recentlyDeletedKiviTakes() }
 
     func makeIndependentFeed() -> KiviHistoryStore { KiviHistoryStore(service: service) }
-    func activate() { visible = true; if dirty { reload() } }
+    func activate() {
+        visible = true
+        // Build the search index off the main actor before the first keystroke needs it.
+        let index = service.kiviIndex
+        Task.detached(priority: .utility) { try? await index.prewarm() }
+        if dirty { reload() }
+    }
     func deactivate() { visible = false; queryTask?.cancel(); generation += 1; if loading { dirty = true }; loading = false }
     func recordsChanged() { refreshRecent(); updateSummary(); dirty = true; if visible { reload() } }
     private func refreshRecent() {

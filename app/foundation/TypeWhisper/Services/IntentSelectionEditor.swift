@@ -169,8 +169,8 @@ enum IntentEditingError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidInput: return "Use a nonempty selection of up to 8,000 characters and an instruction of up to 4,000 characters."
-        case .unavailable: return "The local editor is unavailable. Start Ollama and check the editing model in Setup."
-        case .missingModel: return "Install the local editing model with: ollama pull llama3.2"
+        case .unavailable: return "The local editor is unavailable. Check that Ollama and the configured editing model are available."
+        case .missingModel: return "The local editing model (\(IntentLocalTextEditor.modelName)) is not installed. Restore the configured model and try again."
         case .invalidResponse: return "The editor returned an unusable result. Your original text is unchanged. Try a more specific instruction."
         case .truncated: return "The rewrite was cut short. Try a smaller selection; your original text is unchanged."
         }
@@ -192,15 +192,6 @@ final class IntentLocalTextEditor: IntentTextEditing, Sendable {
             configuration.connectionProxyDictionary = [:]
             self.session = URLSession(configuration: configuration, delegate: IntentLocalOnlyRedirects(), delegateQueue: nil)
         }
-    }
-
-    func checkModel() async throws {
-        if Bundle.main.object(forInfoDictionaryKey: "KiviCombinedEditorPort") != nil { await KiviLocalEditorRuntime.shared.ensureRunning() }
-        let (data, response) = try await session.data(from: Self.endpoint("tags"))
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw IntentEditingError.unavailable }
-        struct Tags: Decodable { struct Model: Decodable { let name: String }; let models: [Model] }
-        let tags = try JSONDecoder().decode(Tags.self, from: data)
-        guard tags.models.contains(where: { $0.name == Self.modelName }) else { throw IntentEditingError.missingModel }
     }
 
     func rewrite(source: String, instruction: String) async throws -> String {
@@ -402,14 +393,6 @@ final class IntentSelectionEditor: ObservableObject {
                 hasTarget = false
             } catch { message = error.localizedDescription }
             show()
-        }
-    }
-
-    func checkEditor() {
-        guard !busy else { return }
-        Task { @MainActor in
-            do { try await IntentLocalTextEditor().checkModel(); message = "Local editor ready: \(IntentLocalTextEditor.modelName) in Ollama." }
-            catch { message = error.localizedDescription }
         }
     }
 

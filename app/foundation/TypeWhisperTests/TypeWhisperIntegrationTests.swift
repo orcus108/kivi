@@ -170,9 +170,20 @@ final class SecureInputDiagnosticsProviderTests: XCTestCase {
 final class TypeWhisperIntegrationTests: XCTestCase {
     private var originalCancellationBehavior: Any?
     private var originalNumberNormalizationMinimumValue: Any?
+    private let writingKeys = [IntentTextPipeline.styleKey, KiviStyleRouter.key,
+                               KiviGlobalRules.key, SelfCorrectionService.enabledKey]
+    private var originalWritingPreferences: [String: Any] = [:]
 
     override func setUp() {
         super.setUp()
+        // These fixtures exercise the foundation with no configured Kivi style or
+        // remote cleanup. Destination rules and Kivi processing have dedicated tests.
+        for key in writingKeys {
+            originalWritingPreferences[key] = UserDefaults.standard.object(forKey: key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        UserDefaults.standard.set(IntentTextStyle.standard.rawValue, forKey: IntentTextPipeline.styleKey)
+        UserDefaults.standard.set(false, forKey: SelfCorrectionService.enabledKey)
         originalCancellationBehavior = UserDefaults.standard.object(forKey: UserDefaultsKeys.cancellationBehavior)
         UserDefaults.standard.set(CancellationBehavior.doubleEscape.rawValue, forKey: UserDefaultsKeys.cancellationBehavior)
         originalNumberNormalizationMinimumValue = UserDefaults.standard.object(forKey: UserDefaultsKeys.transcriptionNumberNormalizationMinimumValue)
@@ -180,6 +191,10 @@ final class TypeWhisperIntegrationTests: XCTestCase {
     }
 
     override func tearDown() {
+        for key in writingKeys {
+            Self.restoreUserDefault(originalWritingPreferences[key], forKey: key)
+        }
+        originalWritingPreferences = [:]
         if let originalCancellationBehavior {
             UserDefaults.standard.set(originalCancellationBehavior, forKey: UserDefaultsKeys.cancellationBehavior)
         } else {
@@ -5867,7 +5882,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testAutoEnterTriggersReturnWhenAXFocusedTextRoleIsUnavailable() async throws {
+    func testAutoEnterSkipsReturnWhenAXFocusedTextRoleIsUnavailable() async throws {
         let service = TextInsertionService()
         let pasteboard = NSPasteboard.withUniqueName()
         service.accessibilityGrantedOverride = true
@@ -5887,7 +5902,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         _ = try await service.insertText("Hello", autoEnter: true)
 
         XCTAssertTrue(didSimulatePaste)
-        XCTAssertTrue(didSimulateReturn)
+        XCTAssertFalse(didSimulateReturn, "Unverified paste into an unknown target must not submit")
         XCTAssertEqual(pasteboard.string(forType: .string), "Hello")
     }
 
@@ -7844,7 +7859,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         }
         context.textInsertionService.accessibilityGrantedOverride = true
         context.textInsertionService.selectedTextOverride = { nil }
-        context.textInsertionService.focusedTextElementOverride = { nil }
+        context.textInsertionService.focusedTextElementOverride = { AXUIElementCreateApplication(1234) }
         context.textInsertionService.pasteVerificationAttempts = 0
         context.textInsertionService.pasteSimulatorOverride = {}
         context.textInsertionService.returnSimulatorOverride = {
@@ -7907,7 +7922,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         }
         context.textInsertionService.accessibilityGrantedOverride = true
         context.textInsertionService.selectedTextOverride = { nil }
-        context.textInsertionService.focusedTextElementOverride = { nil }
+        context.textInsertionService.focusedTextElementOverride = { AXUIElementCreateApplication(1234) }
         context.textInsertionService.pasteVerificationAttempts = 0
         context.textInsertionService.pasteSimulatorOverride = {}
         context.textInsertionService.returnSimulatorOverride = {
@@ -8001,7 +8016,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         }
         context.textInsertionService.accessibilityGrantedOverride = true
         context.textInsertionService.selectedTextOverride = { nil }
-        context.textInsertionService.focusedTextElementOverride = { nil }
+        context.textInsertionService.focusedTextElementOverride = { AXUIElementCreateApplication(1234) }
         context.textInsertionService.pasteVerificationAttempts = 0
         context.textInsertionService.pasteSimulatorOverride = {}
         context.textInsertionService.returnSimulatorOverride = {
@@ -8740,7 +8755,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         }
         context.textInsertionService.accessibilityGrantedOverride = true
         context.textInsertionService.selectedTextOverride = { nil }
-        context.textInsertionService.focusedTextElementOverride = { nil }
+        context.textInsertionService.focusedTextElementOverride = { AXUIElementCreateApplication(1234) }
         context.textInsertionService.pasteVerificationAttempts = 0
         context.textInsertionService.pasteSimulatorOverride = {}
         context.textInsertionService.returnSimulatorOverride = {
@@ -8878,7 +8893,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         }
         context.textInsertionService.accessibilityGrantedOverride = true
         context.textInsertionService.selectedTextOverride = { nil }
-        context.textInsertionService.focusedTextElementOverride = { nil }
+        context.textInsertionService.focusedTextElementOverride = { AXUIElementCreateApplication(1234) }
         context.textInsertionService.pasteVerificationAttempts = 0
         context.textInsertionService.pasteSimulatorOverride = {}
         context.textInsertionService.returnSimulatorOverride = {
@@ -11205,7 +11220,7 @@ final class TypeWhisperIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testEmptyTranscriptionSurfacesNewRecoveryAndOpenAction() async throws {
+    func testEmptyTranscriptionSurfacesKiviRetryAndKeepsRecovery() async throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
         let recoveryStore = DictationRecoveryAudioStore(
             directory: appSupportDirectory.appendingPathComponent("dictation-recovery", isDirectory: true),
@@ -11247,23 +11262,20 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         }
 
         let noSpeechMessage = try TestSupport.localizedCatalogValueForCurrentLocale(for: "No speech recognized")
-        let recoveryMessage = try TestSupport.localizedCatalogValueForCurrentLocale(
-            for: "The recording was saved to Dictation Recovery."
-        )
-        let openRecoveryTitle = try TestSupport.localizedCatalogValueForCurrentLocale(for: "Open Recovery")
         let session = try XCTUnwrap(context.dictationViewModel.apiDictationSession(id: sessionID))
         XCTAssertEqual(session.status, .failed)
         XCTAssertEqual(session.error, noSpeechMessage)
         XCTAssertEqual(recoveryStore.recoveryURLs.count, 1)
         XCTAssertEqual(
             context.dictationViewModel.actionFeedbackMessage,
-            "\(noSpeechMessage)\n\(recoveryMessage)"
+            "no speech recognised"
         )
-        XCTAssertEqual(context.dictationViewModel.actionFeedbackActionTitle, openRecoveryTitle)
+        XCTAssertEqual(context.dictationViewModel.actionFeedbackActionTitle, "try again")
+        XCTAssertTrue(context.dictationViewModel.canRetryNoSpeech)
         XCTAssertFalse(context.dictationViewModel.actionFeedbackIsError)
 
-        XCTAssertEqual(presentation.feedbackMessage, "\(noSpeechMessage)\n\(recoveryMessage)")
-        XCTAssertEqual(presentation.feedbackActionTitle, openRecoveryTitle)
+        XCTAssertEqual(presentation.feedbackMessage, "no speech recognised")
+        XCTAssertEqual(presentation.feedbackActionTitle, "try again")
         XCTAssertTrue(presentation.isNoSpeechFeedback)
         XCTAssertFalse(presentation.isBusy, "Feedback must not look like transcription is still running")
         XCTAssertFalse(presentation.isRecording)
@@ -14112,242 +14124,6 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         XCTAssertEqual(observedLoadedModel, "legacy-loaded-model")
     }
 
-    func testScreenshotPluginFixtureScopesDummyCredentialsToSelectedPlugin() {
-        XCTAssertEqual(
-            ScreenshotPluginFixture.secret(
-                selectedPluginId: "com.typewhisper.groq",
-                pluginId: "com.typewhisper.groq",
-                key: "api-key"
-            ),
-            "tw-screenshot-api-key"
-        )
-        XCTAssertNil(
-            ScreenshotPluginFixture.secret(
-                selectedPluginId: "com.typewhisper.groq",
-                pluginId: "com.typewhisper.openai",
-                key: "api-key"
-            )
-        )
-        XCTAssertNil(
-            ScreenshotPluginFixture.secret(
-                selectedPluginId: nil,
-                pluginId: "com.typewhisper.groq",
-                key: "api-key"
-            )
-        )
-    }
-
-    func testScreenshotPluginFixtureProvidesSupportedCredentialShapes() throws {
-        XCTAssertEqual(
-            ScreenshotPluginFixture.secret(
-                selectedPluginId: "plugin",
-                pluginId: "plugin",
-                key: "api-key.profile-id"
-            ),
-            "tw-screenshot-api-key"
-        )
-        XCTAssertEqual(
-            ScreenshotPluginFixture.secret(
-                selectedPluginId: "plugin",
-                pluginId: "plugin",
-                key: "hf-token"
-            ),
-            "hf_tw_screenshot_fixture"
-        )
-
-        let serviceAccount = try XCTUnwrap(
-            ScreenshotPluginFixture.secret(
-                selectedPluginId: "plugin",
-                pluginId: "plugin",
-                key: "service-account-json"
-            )
-        )
-        let decoded = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: Data(serviceAccount.utf8)) as? [String: Any]
-        )
-        XCTAssertEqual(decoded["project_id"] as? String, "typewhisper-screenshot")
-
-        XCTAssertEqual(
-            ScreenshotPluginFixture.secret(
-                selectedPluginId: "com.typewhisper.improve",
-                pluginId: "com.typewhisper.improve",
-                key: "contributor-token"
-            ),
-            "tw-screenshot-contributor-token"
-        )
-
-        for oauthKey in ["oauth-access-token", "oauth-refresh-token", "oauth-id-token"] {
-            XCTAssertNil(
-                ScreenshotPluginFixture.secret(
-                    selectedPluginId: "com.typewhisper.openai",
-                    pluginId: "com.typewhisper.openai",
-                    key: oauthKey
-                ),
-                "Screenshot fixtures should keep OpenAI in API-key mode"
-            )
-        }
-    }
-
-    func testScreenshotPluginDataFixtureProvidesLocalizedExampleData() throws {
-        let referenceDate = Date(timeIntervalSince1970: 1_787_054_400)
-
-        for isGerman in [false, true] {
-            let fixture = ScreenshotPluginDataFixture(isGerman: isGerman, referenceDate: referenceDate)
-
-            for (pluginId, fileName) in [
-                ("com.typewhisper.memory.file", "memories.json"),
-                ("com.typewhisper.memory.openai-vector", "entries.json"),
-            ] {
-                let files = fixture.files(pluginId: pluginId)
-                XCTAssertEqual(files.map(\.relativePath), [fileName])
-                let memories = try JSONDecoder.memoryDecoder.decode(
-                    [MemoryEntry].self,
-                    from: try XCTUnwrap(files.first?.data)
-                )
-                XCTAssertEqual(memories.count, 3)
-                XCTAssertTrue(memories.allSatisfy { $0.source.bundleIdentifier == nil })
-            }
-            XCTAssertEqual(
-                fixture.defaults(pluginId: "com.typewhisper.memory.openai-vector")["vectorStoreId"] as? String,
-                "vs_example_typewhisper"
-            )
-
-            let scriptFiles = fixture.files(pluginId: "com.typewhisper.script")
-            XCTAssertEqual(scriptFiles.map(\.relativePath), ["scripts.json"])
-            let scripts = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: try XCTUnwrap(scriptFiles.first?.data)) as? [[String: Any]]
-            )
-            XCTAssertEqual(scripts.count, 2)
-            XCTAssertTrue(scripts.allSatisfy { UUID(uuidString: $0["id"] as? String ?? "") != nil })
-
-            let webhookFiles = fixture.files(pluginId: "com.typewhisper.webhook")
-            XCTAssertEqual(webhookFiles.map(\.relativePath), ["webhooks.json"])
-            let webhooks = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: try XCTUnwrap(webhookFiles.first?.data)) as? [[String: Any]]
-            )
-            XCTAssertEqual(webhooks.count, 2)
-            for webhook in webhooks {
-                let url = try XCTUnwrap(URL(string: try XCTUnwrap(webhook["url"] as? String)))
-                XCTAssertEqual(url.host, "example.com")
-                XCTAssertEqual(webhook["headers"] as? [String: String], ["Content-Type": "application/json"])
-                XCTAssertEqual(webhook["secretHeaderNames"] as? [String], [])
-            }
-
-            let correctionFiles = fixture.files(pluginId: "com.typewhisper.improve")
-            XCTAssertEqual(correctionFiles.count, 3)
-            for file in correctionFiles {
-                let correction = try XCTUnwrap(
-                    JSONSerialization.jsonObject(with: file.data) as? [String: Any]
-                )
-                let id = try XCTUnwrap(correction["id"] as? String)
-                XCTAssertEqual(file.relativePath, "pending/\(id.lowercased()).json")
-                XCTAssertEqual(correction["status"] as? String, "local")
-                XCTAssertEqual(correction["language"] as? String, isGerman ? "de" : "en")
-                XCTAssertNotEqual(
-                    correction["originalText"] as? String,
-                    correction["correctedText"] as? String
-                )
-            }
-            XCTAssertEqual(
-                fixture.defaults(pluginId: "com.typewhisper.improve")["collectCorrections"] as? Bool,
-                true
-            )
-
-            XCTAssertTrue(fixture.files(pluginId: "com.typewhisper.groq").isEmpty)
-            XCTAssertTrue(fixture.defaults(pluginId: "com.typewhisper.groq").isEmpty)
-        }
-    }
-
-    func testScreenshotAppSupportOverrideMustStayInsideTemporaryDirectory() {
-        let temporaryDirectory = URL(fileURLWithPath: "/tmp/typewhisper-screenshot-root", isDirectory: true)
-        let fallback = temporaryDirectory.appendingPathComponent(
-            "TypeWhisper-Screenshots-42",
-            isDirectory: true
-        )
-        let validOverride = temporaryDirectory.appendingPathComponent("capture", isDirectory: true)
-
-        XCTAssertEqual(
-            AppConstants.resolveScreenshotAppSupportDirectory(
-                override: validOverride.path,
-                temporaryDirectory: temporaryDirectory,
-                processIdentifier: 42
-            ).standardizedFileURL.path,
-            validOverride.resolvingSymlinksInPath().standardizedFileURL.path
-        )
-        XCTAssertEqual(
-            AppConstants.resolveScreenshotAppSupportDirectory(
-                override: "/tmp/typewhisper-screenshot-root-escape",
-                temporaryDirectory: temporaryDirectory,
-                processIdentifier: 42
-            ),
-            fallback
-        )
-        XCTAssertEqual(
-            AppConstants.resolveScreenshotAppSupportDirectory(
-                override: "/Users/shared/typewhisper-screenshots",
-                temporaryDirectory: temporaryDirectory,
-                processIdentifier: 42
-            ),
-            fallback
-        )
-    }
-
-    func testScreenshotPluginSourcePolicyRejectsSelectedExternalCandidate() {
-        XCTAssertFalse(
-            ScreenshotPluginSourcePolicy.allowsCandidate(
-                isScreenshotAutomation: true,
-                selectedPluginId: "com.typewhisper.groq",
-                manifestId: "com.typewhisper.groq",
-                isBundledSource: false,
-                isIsolatedScreenshotSource: false
-            )
-        )
-        XCTAssertTrue(
-            ScreenshotPluginSourcePolicy.allowsCandidate(
-                isScreenshotAutomation: true,
-                selectedPluginId: "com.typewhisper.groq",
-                manifestId: "com.typewhisper.groq",
-                isBundledSource: true,
-                isIsolatedScreenshotSource: false
-            )
-        )
-        XCTAssertTrue(
-            ScreenshotPluginSourcePolicy.allowsCandidate(
-                isScreenshotAutomation: true,
-                selectedPluginId: "com.typewhisper.groq",
-                manifestId: "com.typewhisper.groq",
-                isBundledSource: false,
-                isIsolatedScreenshotSource: true
-            )
-        )
-        XCTAssertTrue(
-            ScreenshotPluginSourcePolicy.allowsCandidate(
-                isScreenshotAutomation: false,
-                selectedPluginId: "com.typewhisper.groq",
-                manifestId: "com.typewhisper.groq",
-                isBundledSource: false,
-                isIsolatedScreenshotSource: false
-            )
-        )
-    }
-
-    func testPluginScreenshotPaginationUsesOnePageWhenContentFits() {
-        XCTAssertEqual(
-            PluginScreenshotPagination.pageOffsets(contentHeight: 440, viewportHeight: 440),
-            [0]
-        )
-    }
-
-    func testPluginScreenshotPaginationEndsAtMaximumScrollOffset() {
-        let offsets = PluginScreenshotPagination.pageOffsets(
-            contentHeight: 3_000,
-            viewportHeight: 800
-        )
-
-        XCTAssertEqual(offsets, [0, 752, 1_504, 2_200])
-        XCTAssertEqual(offsets.last, 3_000 - 800)
-    }
-
     @MainActor
     func testModelManagerAutoUnloadsAvailableLocalLLMWithoutPromptProcessing() async throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
@@ -14570,64 +14346,6 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         XCTAssertFalse(PromptProcessingService.requiresProcessActivityBudget(for: remotePlugin))
         XCTAssertTrue(PromptProcessingService.requiresProcessActivityBudget(for: localPlugin))
         XCTAssertFalse(PromptProcessingService.requiresProcessActivityBudget(for: legacyPlugin))
-    }
-
-    @MainActor
-    func testGeminiPluginNativeModelCatalogDecodingSeparatesChatAndTranscriptionModels() throws {
-        let response = Data(
-            """
-            {
-              "models": [
-                { "name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "supportedGenerationMethods": ["generateContent"] },
-                { "name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview", "supportedGenerationMethods": ["generateContent"] },
-                { "name": "models/gemini-3.5-transcribe", "displayName": "Gemini 3.5 Transcribe" },
-                { "name": "models/gemini-3.5-transcribe-live", "displayName": "Gemini 3.5 Transcribe Live" },
-                { "name": "models/gemini-2.5-flash-image", "displayName": "Nano Banana", "supportedGenerationMethods": ["generateContent"] },
-                { "name": "models/gemini-embedding-2-preview", "displayName": "Gemini Embedding 2 Preview", "supportedGenerationMethods": ["embedContent"] },
-                { "name": "models/gemini-2.5-flash-native-audio-latest", "displayName": "Gemini 2.5 Flash Native Audio Latest", "supportedGenerationMethods": ["generateContent"] },
-                { "name": "models/gemma-4-31b-it", "displayName": "Gemma 4 31B IT", "supportedGenerationMethods": ["generateContent"] }
-              ]
-            }
-            """.utf8
-        )
-
-        let catalog = try GeminiPlugin.decodeModelCatalog(from: response)
-
-        XCTAssertEqual(catalog.llmModels.map(\.id), ["gemini-2.5-pro", "gemini-3-flash-preview"])
-        XCTAssertEqual(catalog.llmModels.first?.displayName, "Gemini 2.5 Pro")
-        XCTAssertEqual(catalog.transcriptionModels.map(\.id), ["gemini-3.5-transcribe"])
-        XCTAssertEqual(
-            catalog.transcriptionModels.first?.liveModelId,
-            "gemini-3.5-transcribe-live"
-        )
-    }
-
-    @MainActor
-    func testGeminiPluginActivationIgnoresLegacyCacheAndDoesNotExposeInvalidSelection() throws {
-        let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
-        defer { TestSupport.remove(appSupportDirectory) }
-
-        let legacyCache = try JSONEncoder().encode([
-            GeminiFetchedModel(id: "gemini-1.5-pro", displayName: "Gemini 1.5 Pro")
-        ])
-        let host = MockHostServices(
-            pluginDataDirectory: appSupportDirectory,
-            defaults: [
-                "fetchedLLMModels": legacyCache,
-                "selectedLLMModel": "gemini-1.5-pro"
-            ]
-        )
-        let plugin = GeminiPlugin()
-
-        plugin.activate(host: host)
-
-        XCTAssertEqual(plugin.supportedModels.map(\.id), ["gemini-flash-latest", "gemini-pro-latest", "gemini-flash-lite-latest"])
-        XCTAssertNil(host.userDefault(forKey: "fetchedLLMModels"), "legacy cache key must be cleared")
-        // A stored selection that is not in the current model list is neither
-        // exposed as a selection nor rewritten to a fallback; it stays
-        // persisted so it can re-validate once models are fetched again.
-        XCTAssertNil(plugin.selectedLLMModelId)
-        XCTAssertEqual(host.userDefault(forKey: "selectedLLMModel") as? String, "gemini-1.5-pro")
     }
 
     @MainActor

@@ -75,8 +75,4 @@ final class HomeViewModel: ObservableObject {
         UserDefaults.standard.set(false, forKey: UserDefaultsKeys.setupWizardCompleted)
     }
 
-    func resetSetupWizard() {
-        UserDefaults.standard.set(0, forKey: UserDefaultsKeys.setupWizardCurrentStep)
-        showSetupWizard = true
-    }
 }

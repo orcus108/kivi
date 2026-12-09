@@ -1731,16 +1731,6 @@ final class AudioRecorderService: ObservableObject, @unchecked Sendable {
         return Float(exp(-1.0 / (timeConstant * sampleRate)))
     }
 
-    private func monoSample(
-        left: UnsafePointer<Float>,
-        right: UnsafePointer<Float>?,
-        index: Int
-    ) -> Float {
-        let leftSample = left[index]
-        guard let right else { return leftSample }
-        return (leftSample + right[index]) * 0.5
-    }
-
     private func appendMicTranscriptionSamples(_ samples: [Float]) {
         transcriptionBufferLock.withLock { $0.appendMic(samples) }
     }

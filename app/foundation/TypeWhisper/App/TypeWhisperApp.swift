@@ -19,7 +19,6 @@ extension UserDefaults {
 extension Notification.Name {
     static let openManagedAppWindow = Notification.Name("openManagedAppWindow")
     static let resetSetupWizardWindow = Notification.Name("resetSetupWizardWindow")
-    static let iOSCompanionPromoRequested = Notification.Name("iOSCompanionPromoRequested")
 }
 
 enum DockIconBehavior: String, CaseIterable {
@@ -105,10 +104,12 @@ private extension View {
 }
 
 struct SettingsManagedAppWindowScene: Scene {
+    static let windowTitle = "Kivi Dev"
+
     let content: AnyView
 
     var body: some Scene {
-        Window("Kivi Dev", id: "settings") {
+        Window(Self.windowTitle, id: "settings") {
             content
                 .disablesManagedAppWindowRestoration()
         }
@@ -296,10 +297,16 @@ private struct MenuBarExtraLabel: View {
     }
 
     var body: some View {
-        Image(nsImage: MenuBarLogoMarkImage.image(isRecordingActive: isRecordingActive))
+        Image(nsImage: MenuBarLogoMarkImage.image)
             .resizable()
-            .renderingMode(isRecordingActive ? .original : .template)
+            .renderingMode(.template)
             .frame(width: 18, height: 18)
+            .overlay(alignment: .bottomTrailing) {
+                if isRecordingActive {
+                    Circle().fill(Color.red).frame(width: 5, height: 5)
+                        .accessibilityHidden(true)
+                }
+            }
             .accessibilityLabel(Text(verbatim: title))
             .accessibilityValue(
                 isRecordingActive
@@ -330,71 +337,60 @@ private struct ManagedWindowOpenerRegistrar: View {
 
 enum MenuBarLogoMarkImage {
     static let size = CGSize(width: 18, height: 18)
-    private static let relativeBarHeights: [CGFloat] = [0.5, 0.75, 1.0, 0.75, 0.5]
+    static let image: NSImage = {
+        let logo = KiviTheme.image("MenuBarLogo") ?? KiviTheme.image("AppIcon")
+        return silhouette(from: logo)
+    }()
 
-    static func image(isRecordingActive: Bool) -> NSImage {
-        let image = NSImage(size: size)
-        image.lockFocus()
-
-        NSGraphicsContext.current?.shouldAntialias = true
-        (isRecordingActive ? NSColor.systemRed : NSColor.black).setFill()
-
-        for rect in barRects(in: CGRect(origin: .zero, size: size)) {
-            NSBezierPath(
-                roundedRect: rect,
-                xRadius: rect.width / 2,
-                yRadius: rect.width / 2
-            ).fill()
+    /// Extract the green bird from the existing artwork, excluding its dark tile.
+    /// Keep the bird's eye transparent and preserve antialiased outline pixels.
+    static func silhouette(from logo: NSImage?) -> NSImage {
+        let result = NSImage(size: size)
+        guard let logo, let cgImage = logo.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let pixels = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cgImage.width,
+                  pixelsHigh: cgImage.height, bitsPerSample: 8, samplesPerPixel: 4,
+                  hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                  bytesPerRow: cgImage.width * 4, bitsPerPixel: 32),
+              let context = NSGraphicsContext(bitmapImageRep: pixels) else {
+            result.isTemplate = true
+            return result
         }
-
-        image.unlockFocus()
-        image.isTemplate = !isRecordingActive
-        return image
-    }
-
-    static func barRects(in rect: CGRect) -> [CGRect] {
-        let side = min(rect.width, rect.height) * 0.875
-        let barWidth = side / 7
-        let spacing = barWidth / 2
-        let totalWidth = (barWidth * CGFloat(relativeBarHeights.count))
-            + (spacing * CGFloat(relativeBarHeights.count - 1))
-        var x = rect.midX - (totalWidth / 2)
-
-        return relativeBarHeights.map { relativeHeight in
-            let height = side * relativeHeight
-            defer {
-                x += barWidth + spacing
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            .draw(in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        NSGraphicsContext.restoreGraphicsState()
+        // Work on the premultiplied RGBA bytes directly: per-pixel NSColor reads and writes
+        // cost ~40 ms at launch for a 256-pixel logo. Same arithmetic on unpremultiplied values.
+        if let data = pixels.bitmapData {
+            let bytesPerRow = pixels.bytesPerRow
+            for y in 0..<pixels.pixelsHigh {
+                let row = data + y * bytesPerRow
+                for x in 0..<pixels.pixelsWide {
+                    let pixel = row + x * 4
+                    let alpha = Double(pixel[3]) / 255
+                    var coverage = 0.0
+                    if alpha > 0 {
+                        let red = Double(pixel[0]) / 255 / alpha, green = Double(pixel[1]) / 255 / alpha
+                        let blue = Double(pixel[2]) / 255 / alpha
+                        coverage = min(1, max(0, (green - max(red, blue) - 0.02) / 0.10)) * alpha
+                    }
+                    pixel[0] = 0; pixel[1] = 0; pixel[2] = 0
+                    pixel[3] = UInt8((coverage * 255).rounded())
+                }
             }
-
-            return CGRect(
-                x: x,
-                y: rect.midY - (height / 2),
-                width: barWidth,
-                height: height
-            )
         }
+        pixels.size = size
+        result.addRepresentation(pixels)
+        result.isTemplate = true
+        return result
     }
+
 }
 
 struct TypeWhisperApp<WindowConfiguration: ManagedAppWindowSceneConfiguration>: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @AppStorage(UserDefaultsKeys.showMenuBarIcon) private var showMenuBarIcon = true
-    @State private var startupSheet: StartupSheetRoute?
-    @State private var lastPresentedStartupSheet: StartupSheetRoute?
-    @State private var ignoreNextStartupSheetDismiss = false
-
-    private var postUpdatePromptCoordinator: PostUpdatePromptCoordinator {
-        PostUpdatePromptCoordinator.shared
-    }
-
-    private var iOSCompanionPromoCoordinator: IOSCompanionPromoCoordinator {
-        IOSCompanionPromoCoordinator.shared
-    }
-
-    private var settingsNavigation: SettingsNavigationCoordinator {
-        SettingsNavigationCoordinator.shared
-    }
-
     var body: some Scene {
         MenuBarExtra(isInserted: $showMenuBarIcon) {
             menuBarContent
@@ -490,131 +486,12 @@ struct TypeWhisperApp<WindowConfiguration: ManagedAppWindowSceneConfiguration>: 
         }
         SettingsNavigationCoordinator.shared = SettingsNavigationCoordinator()
         WorkflowsNavigationCoordinator.shared = WorkflowsNavigationCoordinator()
-        IOSCompanionPromoCoordinator.shared = IOSCompanionPromoCoordinator()
-        PostUpdatePromptCoordinator.shared = PostUpdatePromptCoordinator()
 
-        #if DEBUG
-        if AppConstants.isScreenshotAutomation {
-            serviceContainer.prepareScreenshotFixtures()
-        } else {
-            Task { @MainActor in
-                await serviceContainer.initialize()
-            }
-        }
-        #else
         Task { @MainActor in
             await serviceContainer.initialize()
         }
-        #endif
     }
 
-    private func refreshStartupSheet() {
-        if AppConstants.isScreenshotAutomation {
-            startupSheet = nil
-            return
-        }
-
-        if HomeViewModel.shared.showSetupWizard {
-            startupSheet = nil
-            return
-        }
-
-        let nextRoute: StartupSheetRoute?
-        if LicenseService.shared.needsWelcomeSheet {
-            nextRoute = .welcome
-        } else if iOSCompanionPromoCoordinator.consumeManualPresentationRequest()
-                    || iOSCompanionPromoCoordinator.shouldPresentPrompt {
-            nextRoute = .iOSCompanion
-        } else {
-            nextRoute = postUpdatePromptCoordinator.activeSheetRoute
-        }
-
-        startupSheet = nextRoute
-        if let nextRoute {
-            lastPresentedStartupSheet = nextRoute
-        }
-    }
-
-    private func handleStartupSheetDismissed() {
-        let dismissedRoute = lastPresentedStartupSheet
-        defer {
-            lastPresentedStartupSheet = nil
-        }
-
-        if dismissedRoute == .iOSCompanion {
-            if ignoreNextStartupSheetDismiss {
-                ignoreNextStartupSheetDismiss = false
-            } else {
-                iOSCompanionPromoCoordinator.acknowledgeCurrentCampaign()
-            }
-
-            // Avoid replacing the promo immediately with another startup sheet.
-            // Any remaining prompt can appear the next time Settings is opened.
-            return
-        }
-
-        if dismissedRoute == .postUpdateLicensing {
-            if ignoreNextStartupSheetDismiss {
-                ignoreNextStartupSheetDismiss = false
-            } else {
-                postUpdatePromptCoordinator.handleSheetDismissedWithoutExplicitAction()
-            }
-        }
-
-        refreshStartupSheet()
-    }
-
-    private func dismissStartupPrompt(after action: () -> Void) {
-        ignoreNextStartupSheetDismiss = true
-        action()
-        startupSheet = nil
-    }
-
-    private func handlePersonalOSSSelection() {
-        dismissStartupPrompt {
-            postUpdatePromptCoordinator.handlePersonalOSSSelection()
-        }
-    }
-
-    private func handleWorkUsageSelection() {
-        dismissStartupPrompt {
-            postUpdatePromptCoordinator.handleWorkUsageSelection()
-            settingsNavigation.navigateToLicense(target: .top)
-        }
-    }
-
-    private func handleExistingKeySelection() {
-        dismissStartupPrompt {
-            postUpdatePromptCoordinator.handleExistingKeySelection()
-            settingsNavigation.navigateToLicense(target: .activationKey)
-        }
-    }
-
-    private func handleSupporterSelection() {
-        dismissStartupPrompt {
-            postUpdatePromptCoordinator.handleSupporterSelection()
-            settingsNavigation.navigateToLicense(target: .supporter)
-        }
-    }
-
-    private func handlePromptDismissalAction() {
-        dismissStartupPrompt {
-            postUpdatePromptCoordinator.handleNotNowSelection()
-        }
-    }
-
-    private func handleOpenIOSAppStore() {
-        dismissStartupPrompt {
-            iOSCompanionPromoCoordinator.acknowledgeCurrentCampaign()
-            NSWorkspace.shared.open(AppConstants.IOSCompanion.appStoreURL)
-        }
-    }
-
-    private func handleIOSCompanionDismissal() {
-        dismissStartupPrompt {
-            iOSCompanionPromoCoordinator.acknowledgeCurrentCampaign()
-        }
-    }
 }
 
 @MainActor
@@ -728,7 +605,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private var appActivationObserver: NSObjectProtocol?
     private var workspaceWakeObserver: NSObjectProtocol?
     private var hasInteractiveForegroundContent = false
-    private var pluginScreenshotCaptureController: PluginSettingsScreenshotCaptureController?
     private let finderTranscriptionService = FinderTranscriptionService()
     private lazy var updaterController = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
 
@@ -746,8 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     }
 
     private var shouldShowDockIcon: Bool {
-        if Bundle.main.bundleIdentifier == "dev.vedant.kivi-combined" { return true }
-        return DockIconVisibility.shouldShowDockIcon(
+        DockIconVisibility.shouldShowDockIcon(
             showMenuBarIcon: showMenuBarIconPreference,
             dockIconBehavior: dockIconBehaviorPreference,
             hasVisibleManagedWindow: hasVisibleManagedWindow,
@@ -779,14 +654,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         Self.registerDefaultUserDefaults()
 
         guard !AppConstants.isRunningTests else {
-            return
-        }
-
-        if AppConstants.isScreenshotAutomation {
-            NSApp.setActivationPolicy(.regular)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
-                self.openScreenshotWindow()
-            }
             return
         }
 
@@ -844,34 +711,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             AudioRecorderViewModel.shared.toggleRecording()
         }
 
-        let initialWindowPresentation = InitialWindowPresentationPolicy.presentation(setupWizardRequired: false, postUpdatePromptPending: true, iOSCompanionPromptPending: false)
-        /* The combined build always opens its product window on launch.
-        let legacyInitialWindowPresentation = InitialWindowPresentationPolicy.presentation(
-            setupWizardRequired: HomeViewModel.shared.showSetupWizard,
-            postUpdatePromptPending: PostUpdatePromptCoordinator.shared.shouldPresentPrompt,
-            iOSCompanionPromptPending: IOSCompanionPromoCoordinator.shared.shouldPresentPrompt
-        ) */
-
-        switch initialWindowPresentation {
-        case .setup:
-            UserDefaults.standard.set(false, forKey: UserDefaultsKeys.setupWizardCompleted)
-            HomeViewModel.shared.showSetupWizard = true
-            NSApp.setActivationPolicy(.regular)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                LaunchSignposts.signposter.withIntervalSignpost("Launch.initialWindow") {
-                    self.openSetupWindow()
-                }
-            }
-        case .settings:
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                LaunchSignposts.signposter.withIntervalSignpost("Launch.initialWindow") {
-                    self.openSettingsWindow()
-                }
-            }
-        case .none:
-            break
-        }
-
         // Observe appearance preference changes
         menuBarIconObserver = UserDefaults.standard.observe(\.showMenuBarIcon, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in
@@ -926,7 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard !AppConstants.isRunningTests, !AppConstants.isScreenshotAutomation else { return }
+        guard !AppConstants.isRunningTests else { return }
         ServiceContainer.shared.calendarMeetingAutomationController.handleApplicationBecameActive()
         Task { await ServiceContainer.shared.cloudFolderSyncController.handleApplicationDidBecomeActive() }
     }
@@ -934,11 +773,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         KiviPresentationWriter.flush()
         KiviLocalEditorRuntime.shared.stopOwnedServer()
-        if AppConstants.isScreenshotAutomation {
-            try? FileManager.default.removeItem(at: AppConstants.appSupportDirectory)
-            return
-        }
-
         guard !AppConstants.isRunningTests else { return }
         DictationViewModel._shared?.flushPendingPostInsertionPersistence()
         ServiceContainer.shared.audioRecordingService.waitForPendingRecoveryPreservation()
@@ -972,187 +806,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         ManagedAppWindowOpener.shared.open(id: "settings")
     }
 
-    private var screenshotPremiumDestination: PremiumSettingsDestination? {
-        switch AppConstants.screenshotState {
-        case "premium-access": .access
-        case "premium-calendar": .calendarMeeting
-        case "premium-learning": .correctionLearning
-        case "premium-sync": .cloudSync
-        default: nil
-        }
-    }
-
-    private func openScreenshotWindow() {
-        if let pluginId = AppConstants.screenshotPluginId {
-            openScreenshotPluginWindow(pluginId: pluginId)
-            return
-        }
-
-        if AppConstants.screenshotState == "history" {
-            ManagedAppWindowOpener.shared.open(id: "history")
-            prepareScreenshotHistoryWindow()
-            return
-        }
-
-        guard let destination = screenshotPremiumDestination else {
-            openSettingsWindow()
-            prepareScreenshotSettingsWindow()
-            return
-        }
-
-        PremiumSettingsWindowManager.shared.present(destination)
-        prepareScreenshotPremiumWindow(destination)
-    }
-
-    private func openScreenshotPluginWindow(pluginId: String) {
-        guard let plugin = PluginManager.shared.loadedPlugins.first(where: { $0.id == pluginId }) else {
-            fputs("Screenshot plugin was not loaded: \(pluginId)\n", stderr)
-            NSApp.terminate(nil)
-            return
-        }
-        guard plugin.supportsSettingsWindow else {
-            fputs("Screenshot plugin has no settings window: \(pluginId)\n", stderr)
-            NSApp.terminate(nil)
-            return
-        }
-
-        PluginSettingsWindowManager.shared.present(plugin)
-        prepareScreenshotPluginWindow(pluginId: pluginId)
-    }
-
-    private func prepareScreenshotSettingsWindow(remainingAttempts: Int = 8) {
-        guard AppConstants.isScreenshotAutomation else { return }
-
-        guard let window = NSApp.windows.first(where: {
-            $0.identifier?.rawValue.lowercased().contains("settings") == true
-        }) else {
-            guard remainingAttempts > 0 else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self.prepareScreenshotSettingsWindow(remainingAttempts: remainingAttempts - 1)
-            }
-            return
-        }
-
-        prepareScreenshotWindow(window, contentSize: NSSize(width: 1_150, height: 890))
-    }
-
-    private func prepareScreenshotHistoryWindow(remainingAttempts: Int = 8) {
-        guard AppConstants.isScreenshotAutomation else { return }
-
-        guard let window = NSApp.windows.first(where: {
-            $0.identifier?.rawValue.lowercased().contains("history") == true
-                || $0.title == String(localized: "History")
-        }) else {
-            guard remainingAttempts > 0 else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self.prepareScreenshotHistoryWindow(remainingAttempts: remainingAttempts - 1)
-            }
-            return
-        }
-
-        prepareScreenshotWindow(window, contentSize: NSSize(width: 1_150, height: 890))
-    }
-
-    private func prepareScreenshotPremiumWindow(
-        _ destination: PremiumSettingsDestination,
-        remainingAttempts: Int = 8
-    ) {
-        guard AppConstants.isScreenshotAutomation else { return }
-
-        guard let window = PremiumSettingsWindowManager.shared.managedWindow(for: destination) else {
-            guard remainingAttempts > 0 else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self.prepareScreenshotPremiumWindow(
-                    destination,
-                    remainingAttempts: remainingAttempts - 1
-                )
-            }
-            return
-        }
-
-        let contentSize: NSSize? = switch destination {
-        case .calendarMeeting:
-            NSSize(width: 640, height: 820)
-        case .cloudSync:
-            NSSize(width: 640, height: 640)
-        case .access, .correctionLearning:
-            nil
-        }
-        prepareScreenshotWindow(window, contentSize: contentSize)
-    }
-
-    private func prepareScreenshotPluginWindow(
-        pluginId: String,
-        remainingAttempts: Int = 8
-    ) {
-        guard AppConstants.isScreenshotAutomation else { return }
-
-        guard let window = PluginSettingsWindowManager.shared.managedWindow(for: pluginId) else {
-            guard remainingAttempts > 0 else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self.prepareScreenshotPluginWindow(
-                    pluginId: pluginId,
-                    remainingAttempts: remainingAttempts - 1
-                )
-            }
-            return
-        }
-
-        var contentSize = AppConstants.screenshotPluginWindowSize
-        if let requestedSize = contentSize,
-           let visibleFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
-            let titlebarHeight = window.frame.height - window.contentLayoutRect.height
-            let maximumHeight = max(400, visibleFrame.height - titlebarHeight - 80)
-            contentSize = NSSize(width: requestedSize.width, height: min(requestedSize.height, maximumHeight))
-        }
-
-        guard let readyFileURL = AppConstants.screenshotReadyFileURL,
-              let commandFileURL = AppConstants.screenshotScrollCommandFileURL else {
-            prepareScreenshotWindow(window, contentSize: contentSize)
-            return
-        }
-
-        prepareScreenshotWindow(window, contentSize: contentSize, writesReadyMarker: false)
-        Task { @MainActor [weak self, weak window] in
-            try? await Task.sleep(for: .seconds(1))
-            guard let self, let window else { return }
-            let controller = PluginSettingsScreenshotCaptureController(
-                window: window,
-                readyFileURL: readyFileURL,
-                commandFileURL: commandFileURL
-            )
-            self.pluginScreenshotCaptureController = controller
-            controller.start()
-        }
-    }
-
-    private func prepareScreenshotWindow(
-        _ window: NSWindow,
-        contentSize: NSSize? = nil,
-        writesReadyMarker: Bool = true
-    ) {
-        if let contentSize {
-            window.setContentSize(contentSize)
-        }
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-
-        guard writesReadyMarker,
-              let readyFileURL = AppConstants.screenshotReadyFileURL else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-            do {
-                try "\(window.windowNumber)\n".write(
-                    to: readyFileURL,
-                    atomically: true,
-                    encoding: .utf8
-                )
-            } catch {
-                fputs("Could not write screenshot readiness marker: \(error)\n", stderr)
-            }
-        }
-    }
-
     private func openSetupWindow() {
         ManagedAppWindowOpener.shared.open(id: "setup")
     }
@@ -1178,7 +831,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         }
 
         let title = window.title
-        return title == String(localized: "Settings")
+        return title == SettingsManagedAppWindowScene.windowTitle
+            || title == String(localized: "Settings")
             || title == String(localized: "TypeWhisper Setup")
             || title == String(localized: "History")
             || title == String(localized: "Error Log")

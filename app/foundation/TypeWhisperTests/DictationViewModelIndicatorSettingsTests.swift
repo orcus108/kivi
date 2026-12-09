@@ -1008,26 +1008,23 @@ final class MenuBarGroupingTests: XCTestCase {
         XCTAssertEqual(probe.invocationCount, 1)
     }
 
-    func testMenuBarSectionsUseExpectedOrderAndLocalizedKeys() {
-        XCTAssertEqual(
-            MenuBarMenuSection.allCases.map(\.titleLocalizationKey),
-            ["General", "Transcription"]
-        )
+    func testDictationActionNeverStartsDuringProcessingOrInsertion() {
+        for state in [DictationViewModel.State.processing, .inserting, .promptSelection("text"), .promptProcessing("rewrite")] {
+            XCTAssertEqual(KiviMenuDictationAction(state: state, canDictate: true), .busy)
+            XCTAssertEqual(KiviMenuDictationAction(state: state, canDictate: false), .busy)
+        }
     }
 
-    func testMenuBarSectionsContainExpectedItems() {
-        XCTAssertEqual(
-            MenuBarMenuSection.general.items,
-            [.settings, .history, .errorLog]
-        )
-        XCTAssertEqual(
-            MenuBarMenuSection.transcription.items(hasRecoverableRecording: true),
-            [.toggleDictationHotkeysPause, .transcribeFile, .recoverLastRecording, .lastTranscription]
-        )
-        XCTAssertEqual(
-            MenuBarMenuSection.transcription.items(hasRecoverableRecording: false),
-            [.toggleDictationHotkeysPause, .transcribeFile, .lastTranscription]
-        )
+    func testRecordingCanAlwaysBeStoppedEvenIfModelReadinessChanges() {
+        XCTAssertEqual(KiviMenuDictationAction(state: .recording, canDictate: false), .stop)
+        XCTAssertEqual(KiviMenuDictationAction(state: .recording, canDictate: true), .stop)
+    }
+
+    func testIdleAndErrorStatesOfferSettingsOnlyWhenDictationIsUnavailable() {
+        for state in [DictationViewModel.State.idle, .error("synthetic failure")] {
+            XCTAssertEqual(KiviMenuDictationAction(state: state, canDictate: false), .unavailable)
+            XCTAssertEqual(KiviMenuDictationAction(state: state, canDictate: true), .start)
+        }
     }
 }
 
@@ -2127,28 +2124,22 @@ final class FloatingIndicatorPanelHostingTests: XCTestCase {
 }
 
 final class MenuBarLogoMarkImageTests: XCTestCase {
-    func testBarLayoutFitsWithinMenuBarSlotWithVisibleGaps() {
-        let rects = MenuBarLogoMarkImage.barRects(in: CGRect(x: 0, y: 0, width: 18, height: 18))
-
-        XCTAssertEqual(rects.count, 5)
-        XCTAssertGreaterThanOrEqual(rects[0].minX, 0)
-        XCTAssertLessThanOrEqual(rects[4].maxX, 18)
-        XCTAssertGreaterThan(rects[2].height, rects[0].height)
-
-        for index in 1..<rects.count {
-            XCTAssertGreaterThanOrEqual(rects[index].minX - rects[index - 1].maxX, 1)
-        }
+    func testSilhouetteRemovesDarkTileAndKeepsGreenBird() {
+        let source = NSImage(size: NSSize(width: 8, height: 8))
+        source.lockFocus()
+        NSColor.black.setFill()
+        NSRect(x: 0, y: 0, width: 8, height: 8).fill()
+        NSColor.green.setFill()
+        NSRect(x: 2, y: 2, width: 4, height: 4).fill()
+        source.unlockFocus()
+        let image = MenuBarLogoMarkImage.silhouette(from: source)
+        let pixels = NSBitmapImageRep(data: image.tiffRepresentation!)!
+        XCTAssertTrue(image.isTemplate)
+        XCTAssertEqual(image.size, MenuBarLogoMarkImage.size)
+        XCTAssertEqual(pixels.colorAt(x: 0, y: 0)!.alphaComponent, 0, accuracy: 0.01)
+        XCTAssertGreaterThan(pixels.colorAt(x: pixels.pixelsWide / 2, y: pixels.pixelsHigh / 2)!.alphaComponent, 0.9)
     }
 
-    func testIdleImageIsTemplateAndRecordingImageIsOriginalRedArtwork() {
-        let idleImage = MenuBarLogoMarkImage.image(isRecordingActive: false)
-        let recordingImage = MenuBarLogoMarkImage.image(isRecordingActive: true)
-
-        XCTAssertEqual(idleImage.size, MenuBarLogoMarkImage.size)
-        XCTAssertEqual(recordingImage.size, MenuBarLogoMarkImage.size)
-        XCTAssertTrue(idleImage.isTemplate)
-        XCTAssertFalse(recordingImage.isTemplate)
-    }
 }
 
 final class RecorderMenuActionStateTests: XCTestCase {
@@ -2231,16 +2222,6 @@ final class LanguageLocalizationTests: XCTestCase {
 
         XCTAssertEqual(options.map(\.code), ["de", "en"])
         XCTAssertEqual(options.map(\.name), ["German", "English"])
-    }
-
-    func testPreparingMicrophoneHasGermanLocalization() throws {
-        XCTAssertEqual(
-            try TestSupport.localizedCatalogValue(
-                for: "Preparing microphone",
-                language: "de"
-            ),
-            "Mikrofon wird vorbereitet …"
-        )
     }
 
     func testLanguageSearchTermsIncludeEnglishAliasForEnglish() {

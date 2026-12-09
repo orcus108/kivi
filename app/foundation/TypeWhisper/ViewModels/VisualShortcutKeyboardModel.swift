@@ -110,18 +110,6 @@ struct VisualShortcutComposition: Equatable {
             && modifierKeyCodes.isEmpty && !isFnSelected
     }
 
-    /// Left-side physical key codes used when a stored hotkey only carries
-    /// generic modifier flags (legacy data without side information).
-    static func leftKeyCode(for flag: NSEvent.ModifierFlags) -> UInt16? {
-        switch flag {
-        case .command: return 0x37
-        case .option: return 0x3A
-        case .control: return 0x3B
-        case .shift: return 0x38
-        default: return nil
-        }
-    }
-
     private func combinedFlags() -> NSEvent.ModifierFlags {
         var flags = NSEvent.ModifierFlags()
         for code in modifierKeyCodes {

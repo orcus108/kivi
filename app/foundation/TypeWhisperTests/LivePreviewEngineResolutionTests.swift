@@ -274,6 +274,16 @@ final class LivePreviewEngineResolutionTests: XCTestCase {
         XCTAssertNil(modelManager.transcriptionReadinessError(providerId: plugin.providerId))
     }
 
+    func testMenuAllowsDictationWhenUsableModelIsUnloaded() throws {
+        let plugin = LivePreviewReadinessPlugin(isConfigured: false)
+        preserveStandardDefault(key: UserDefaultsKeys.selectedEngine, value: plugin.providerId)
+        let modelManager = try installReadinessPlugin(plugin)
+
+        XCTAssertFalse(modelManager.isModelReady)
+        XCTAssertTrue(modelManager.canTranscribe)
+        XCTAssertEqual(KiviMenuDictationAction(state: .idle, canDictate: modelManager.canTranscribe), .start)
+    }
+
     func testTranscribeReportsUnavailableEngineInsteadOfMissingModel() async throws {
         let plugin = LivePreviewReadinessPlugin(
             isConfigured: true,

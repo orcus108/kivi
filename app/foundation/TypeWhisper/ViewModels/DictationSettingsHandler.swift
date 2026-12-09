@@ -92,20 +92,12 @@ final class DictationSettingsHandler {
         return [hotkey]
     }
 
-    static func loadHotkey(for slotType: HotkeySlotType) -> UnifiedHotkey? {
-        loadHotkeys(for: slotType).first
-    }
-
     static func loadHotkeyLabels(for slotType: HotkeySlotType) -> [String] {
         loadHotkeys(for: slotType).map { HotkeyService.displayName(for: $0) }
     }
 
     static func loadHotkeyLabel(for slotType: HotkeySlotType) -> String {
         loadHotkeyLabels(for: slotType).first ?? ""
-    }
-
-    static func loadMenuShortcutDescriptor(for slotType: HotkeySlotType) -> HotkeyService.MenuShortcutDescriptor? {
-        loadHotkeys(for: slotType).compactMap { HotkeyService.menuShortcutDescriptor(for: $0) }.first
     }
 
     func registerInitialTriggerHotkeys() {
@@ -115,10 +107,6 @@ final class DictationSettingsHandler {
     @available(*, deprecated, renamed: "registerInitialTriggerHotkeys")
     func registerInitialProfileHotkeys() {
         registerInitialTriggerHotkeys()
-    }
-
-    func syncProfileHotkeys(_: [Profile]) {
-        hotkeyService.registerProfileHotkeys([])
     }
 
     func syncWorkflowHotkeys(_ workflows: [Workflow]) {

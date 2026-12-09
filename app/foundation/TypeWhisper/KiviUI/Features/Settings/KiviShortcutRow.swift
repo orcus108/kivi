@@ -8,14 +8,14 @@ struct KiviShortcutRow: View {
     @State private var error: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(KiviTheme.body(15))
-                    Text(subtitle).font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+        VStack(alignment: .leading, spacing: KiviSpace.s8) {
+            HStack(spacing: KiviSpace.s16) {
+                VStack(alignment: .leading, spacing: KiviSpace.s6) {
+                    Text(title).font(KiviType.callout)
+                    Text(subtitle).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
                 }
                 Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 6) {
+                VStack(alignment: .trailing, spacing: KiviSpace.s6) {
                     ForEach(dictation.hotkeys(for: slot), id: \.self) { hotkey in
                         HotkeyRecorderView(label: HotkeyService.displayName(for: hotkey), title: title, presentation: .kivi,
                             onRecord: { save($0, replacing: hotkey) },
@@ -25,8 +25,8 @@ struct KiviShortcutRow: View {
                         onRecord: { save($0, replacing: nil) }, onClear: {})
                 }
             }
-            if let error { Text(error).font(KiviTheme.body(12)).foregroundStyle(.red) }
-        }.padding(18)
+            if let error { Text(error).font(KiviType.caption).foregroundStyle(.red) }
+        }.padding(KiviSpace.s20)
     }
 
     private func save(_ key: UnifiedHotkey, replacing previous: UnifiedHotkey?) {

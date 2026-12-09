@@ -650,21 +650,6 @@ final class DictionaryService: ObservableObject {
         }
     }
 
-    func removeAllTerms() {
-        guard let context = modelContext else { return }
-
-        for entry in entries where entry.type == .term {
-            context.delete(entry)
-        }
-
-        do {
-            try context.save()
-            loadEntries()
-        } catch {
-            logger.error("Failed to remove all terms: \(error.localizedDescription)")
-        }
-    }
-
     func getTermsForPrompt(providerId: String?) -> String? {
         let terms = enabledTerms()
         guard !terms.isEmpty else { return nil }
@@ -1201,9 +1186,32 @@ final class DictionaryService: ObservableObject {
         return literal.upperBound >= normalized.upperBound ? literal : normalized
     }
 
+    /// Patterns depend only on the saved spelling, but were rebuilt for every entry on every
+    /// pass of every dictation. Memoized; the cache is bounded and cleared when full.
+    private final class PatternCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var patterns: [String: String?] = [:]
+        func pattern(for original: String, _ make: (String) -> String?) -> String? {
+            lock.lock()
+            if let cached = patterns[original] { lock.unlock(); return cached }
+            lock.unlock()
+            let pattern = make(original)
+            lock.lock()
+            if patterns.count >= 4_096 { patterns.removeAll(keepingCapacity: true) }
+            patterns[original] = .some(pattern)
+            lock.unlock()
+            return pattern
+        }
+    }
+    private static let patternCache = PatternCache()
+
     /// Normalize only boundaries that the saved spelling actually supplies. Preserve
     /// significant punctuation, digits, diacritics, underscores and line boundaries.
     private static func boundarySearchPattern(_ original: String) -> String? {
+        patternCache.pattern(for: original, makeBoundarySearchPattern)
+    }
+
+    private static func makeBoundarySearchPattern(_ original: String) -> String? {
         guard original == original.trimmingCharacters(in: .whitespacesAndNewlines),
               !original.contains(where: { $0.isNewline }) else { return nil }
         let characters = Array(original)

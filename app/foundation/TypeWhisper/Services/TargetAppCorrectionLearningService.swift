@@ -54,6 +54,14 @@ struct TargetAppCorrectionLearningResult: Equatable, Sendable {
     let snapshot: TargetAppCorrectionLearningAttemptSnapshot
     let learnedCorrections: [LearnedDictionaryCorrection]
     let correctionObservation: TargetAppCorrectionObservation?
+    /// How the dictated passage ended and its last readable form (settled observation only).
+    var takeEnding: KiviTakeEnding? = nil
+    var finalPassage: String? = nil
+}
+
+/// Remembers the most recent send key during one settled observation.
+@MainActor private final class KiviSendKeyClock {
+    var lastSend: Date?
 }
 
 private func targetAppCorrectionCommitSignal(forKeyCode keyCode: UInt16) -> TargetAppCorrectionCommitSignal? {
@@ -576,7 +584,7 @@ final class TargetAppCorrectionLearningService: ObservableObject {
         guard let baseline, baseline.ownedInsertionRange != nil,
               insertedText.count <= 2_000, baseline.value.utf16.count <= 100_000 else {
             detectionStatus = "Insertion could not be verified; no edits captured"
-            return completeAttempt(id: id, outcome: .unsupportedTextObservation, commitSignal: nil)
+            return completeAttempt(id: id, outcome: .unsupportedTextObservation, commitSignal: nil, takeEnding: .unobservable)
         }
         detectionStatus = "Watching the inserted passage for edits"
         var previousValue = baseline.value
@@ -584,57 +592,96 @@ final class TargetAppCorrectionLearningService: ObservableObject {
         var unavailableCount = 0
         var elapsed: Duration = .zero
         var outcome: TargetAppCorrectionLearningOutcome = .noEdit
+        // The last readable form of the passage. Chat apps clear the field on send, so
+        // the passage as it stood just before the clear is what the person sent.
+        var lastPassage = insertedText
+        let sendClock = KiviSendKeyClock()
+        let sendObserver = makeCommitObserver { [now] signal in
+            if signal == .returnKey || signal == .keypadEnterKey { sendClock.lastSend = now() }
+        }
+        sendObserver.start()
         defer {
+            sendObserver.stop()
             if detectionGeneration == id {
                 let finalStatus = detectionStatus
                 stopDetection(hideFeedback: false)
                 detectionStatus = finalStatus
             }
         }
+        func ending(for passage: String) -> KiviTakeEnding { passage == insertedText ? .untouched : .edited }
+        func capture(_ edited: String, fieldValue: String) {
+            guard edited != insertedText, edited.count <= 2_000 else { return }
+            if fieldValue != latestDetectedValue { discardCurrentDetectedEdit() }
+            guard currentDetectedID == nil else { return }
+            let candidate = DetectedEdit(id: UUID(), timestamp: now(), original: insertedText, edited: edited, observationID: id)
+            detectedEdits.append(candidate)
+            currentDetectedID = candidate.id
+            latestDetectedValue = fieldValue
+            persistDetectedEdits()
+            learnRepeatedSpellings(id: candidate.id)
+        }
         for offset in pollSchedule {
             await sleep(max(.zero, offset - elapsed))
             elapsed = offset
             guard !Task.isCancelled, detectionGeneration == id,
                   defaults.bool(forKey: Self.localEnabledKey) else {
-                return completeAttempt(id: id, outcome: .cancelled, commitSignal: nil)
+                // A new take or a turned-off setting ends this one as last seen.
+                return completeAttempt(id: id, outcome: .cancelled, commitSignal: nil,
+                                       takeEnding: ending(for: lastPassage), finalPassage: lastPassage)
             }
             guard let observation = textInsertionService.recaptureFocusedTextObservation(matching: baseline) else {
                 if textInsertionService.focusedTextElementMatch(baseline) == .different {
                     // Leaving the field is a natural end of editing. Read the pinned
                     // old field itself, not a cached partial edit or the new field.
+                    var finalPassage = lastPassage
                     if let final = textInsertionService.recapturePinnedTextObservation(baseline),
-                       let edited = Self.editedPassage(insertedText: insertedText, baseline: baseline, editedValue: final.value),
-                       edited != insertedText, final.selectedRange?.length == 0,
-                       final.value != ignoredCurrentValue,
-                       insertedText.count <= 2_000, edited.count <= 2_000 {
-                        if final.value != latestDetectedValue { discardCurrentDetectedEdit() }
-                        if currentDetectedID == nil {
-                            let candidate = DetectedEdit(id: UUID(), timestamp: now(), original: insertedText, edited: edited, observationID: id)
-                            detectedEdits.append(candidate)
-                            currentDetectedID = candidate.id
-                            latestDetectedValue = final.value
-                            persistDetectedEdits()
-                            learnRepeatedSpellings(id: candidate.id)
+                       let edited = Self.editedPassage(insertedText: insertedText, baseline: baseline, editedValue: final.value) {
+                        if !edited.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { finalPassage = edited }
+                        if edited != insertedText, final.selectedRange?.length == 0,
+                           final.value != ignoredCurrentValue,
+                           insertedText.count <= 2_000, edited.count <= 2_000 {
+                            capture(edited, fieldValue: final.value)
+                            outcome = .capturedEdit
                         }
-                        outcome = .capturedEdit
                     }
                     detectionStatus = "Focus changed; observation finished"
-                    return completeAttempt(id: id, outcome: outcome, commitSignal: nil)
+                    return completeAttempt(id: id, outcome: outcome, commitSignal: nil,
+                                           takeEnding: ending(for: finalPassage), finalPassage: finalPassage)
                 }
                 unavailableCount += 1
                 if unavailableCount >= 3 {
                     detectionStatus = "Field is unreadable; no new edits captured"
-                    return completeAttempt(id: id, outcome: .unsupportedTextObservation, commitSignal: nil)
+                    return completeAttempt(id: id, outcome: .unsupportedTextObservation, commitSignal: nil,
+                                           takeEnding: .unobservable)
                 }
                 stableSince = now()
                 continue
             }
             unavailableCount = 0
+            // The whole field emptied: a send if a send key was just pressed, otherwise
+            // the dictation was deleted. Neither is an edit of the passage.
+            if observation.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !baseline.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let sent = sendClock.lastSend.map { now().timeIntervalSince($0) <= 3 } ?? false
+                if sent {
+                    if lastPassage != insertedText {
+                        capture(lastPassage, fieldValue: previousValue)
+                        outcome = .capturedEdit
+                    }
+                    detectionStatus = "Sent; observation finished"
+                    return completeAttempt(id: id, outcome: outcome, commitSignal: .returnKey,
+                                           takeEnding: ending(for: lastPassage), finalPassage: lastPassage)
+                }
+                discardCurrentDetectedEdit()
+                detectionStatus = "Field cleared without sending; nothing learned"
+                return completeAttempt(id: id, outcome: .ambiguousEdit, commitSignal: nil, takeEnding: .discarded)
+            }
             guard let edited = Self.editedPassage(insertedText: insertedText, baseline: baseline, editedValue: observation.value) else {
                 discardCurrentDetectedEdit()
                 detectionStatus = "Document changed outside the inserted passage; observation stopped"
-                return completeAttempt(id: id, outcome: .ambiguousEdit, commitSignal: nil)
+                return completeAttempt(id: id, outcome: .ambiguousEdit, commitSignal: nil, takeEnding: .unobservable)
             }
+            if !edited.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lastPassage = edited }
             if observation.value != previousValue {
                 previousValue = observation.value
                 stableSince = now()
@@ -655,18 +702,12 @@ final class TargetAppCorrectionLearningService: ObservableObject {
                 detectionStatus = "Edit exceeds the capture limit; no text stored"
                 continue
             }
-            if currentDetectedID == nil {
-                let candidate = DetectedEdit(id: UUID(), timestamp: now(), original: insertedText, edited: edited, observationID: id)
-                detectedEdits.append(candidate)
-                currentDetectedID = candidate.id
-                latestDetectedValue = observation.value
-                persistDetectedEdits()
-                learnRepeatedSpellings(id: candidate.id)
-            }
+            capture(edited, fieldValue: observation.value)
             outcome = .capturedEdit
             detectionStatus = "Edit captured locally; reusable words checked for learning"
         }
-        return completeAttempt(id: id, outcome: outcome, commitSignal: nil)
+        return completeAttempt(id: id, outcome: outcome, commitSignal: nil,
+                               takeEnding: ending(for: lastPassage), finalPassage: lastPassage)
     }
 
     private let textInsertionService: TextInsertionService
@@ -723,20 +764,6 @@ final class TargetAppCorrectionLearningService: ObservableObject {
             .flatMap { try? JSONDecoder().decode([DetectedEdit].self, from: $0) } ?? []
         if observeSettledEdits { persistDetectedEdits() }
     }
-
-    #if DEBUG
-    func prepareScreenshotFixture(hasPremiumAccess: Bool) {
-        activeAttemptID = nil
-        latestAttempt = hasPremiumAccess
-            ? TargetAppCorrectionLearningAttemptSnapshot(
-                outcome: .learned,
-                timestamp: AppConstants.screenshotFixtureReferenceDate,
-                commitSignal: .returnKey,
-                learnedCorrectionCount: 1
-            )
-            : nil
-    }
-    #endif
 
     func trackInsertion(
         insertedText: String,
@@ -940,7 +967,9 @@ final class TargetAppCorrectionLearningService: ObservableObject {
         outcome: TargetAppCorrectionLearningOutcome,
         commitSignal: TargetAppCorrectionCommitSignal?,
         learnedCorrections: [LearnedDictionaryCorrection] = [],
-        correctionObservation: TargetAppCorrectionObservation? = nil
+        correctionObservation: TargetAppCorrectionObservation? = nil,
+        takeEnding: KiviTakeEnding? = nil,
+        finalPassage: String? = nil
     ) -> TargetAppCorrectionLearningResult {
         let snapshot = TargetAppCorrectionLearningAttemptSnapshot(
             outcome: outcome,
@@ -956,7 +985,9 @@ final class TargetAppCorrectionLearningService: ObservableObject {
         return TargetAppCorrectionLearningResult(
             snapshot: snapshot,
             learnedCorrections: learnedCorrections,
-            correctionObservation: correctionObservation
+            correctionObservation: correctionObservation,
+            takeEnding: takeEnding,
+            finalPassage: finalPassage
         )
     }
 

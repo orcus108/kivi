@@ -93,10 +93,6 @@ final class HistorySyncPreferences: ObservableObject {
         persistJournal()
     }
 
-    func recordRetentionPrune(_ recordID: UUID, at date: Date = Date()) {
-        recordRetentionPrunes([recordID], at: date)
-    }
-
     func recordRetentionPrunes(_ recordIDs: [UUID], at date: Date = Date()) {
         for recordID in recordIDs {
             suppressedRecordIDs[recordID.uuidString.lowercased()] = date
@@ -110,11 +106,6 @@ final class HistorySyncPreferences: ObservableObject {
 
     func restoreSuppressedHistory() {
         suppressedRecordIDs.removeAll()
-        persistJournal()
-    }
-
-    func removeDeletion(_ recordID: UUID) {
-        explicitDeletions.removeValue(forKey: recordID.uuidString.lowercased())
         persistJournal()
     }
 

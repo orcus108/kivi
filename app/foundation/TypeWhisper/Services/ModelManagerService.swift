@@ -474,14 +474,6 @@ final class ModelManagerService: ObservableObject {
         return plugin is LiveTranscriptionCapablePlugin
     }
 
-    func usesMeteredStreamingFallback(engineOverrideId: String? = nil) -> Bool {
-        guard let providerId = engineOverrideId ?? selectedProviderId,
-              let loadedPlugin = PluginManager.shared.loadedTranscriptionPlugin(for: providerId) else {
-            return false
-        }
-        return loadedPlugin.manifest.requiresAPIKey == true
-    }
-
     func allowsTranscriptPreviewFallback(engineOverrideId: String? = nil, selectedProviderId: String? = nil) -> Bool {
         guard let providerId = engineOverrideId ?? selectedProviderId ?? self.selectedProviderId,
               let plugin = PluginManager.shared.transcriptionEngine(for: providerId) else {

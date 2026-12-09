@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+import re
 from register_ui import register
 
 PROJECT = '''/* Begin PBXBuildFile section */
@@ -64,6 +65,30 @@ class RegistrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing Xcode project section'):
             register(self.root)
         self.assertEqual(self.project.read_text(), broken)
+
+    def test_deleted_source_removes_owned_references_only(self):
+        deleted = self.source('Features/Old.swift')
+        self.source('Features/Keep.swift')
+        register(self.root)
+        deleted.unlink()
+        register(self.root)
+        result = self.project.read_text()
+        self.assertNotIn('Old.swift', result)
+        self.assertEqual(result.count('isa = PBXFileReference;'), 1)
+        self.assertEqual(result.count('isa = PBXBuildFile;'), 1)
+        register(self.root)
+        self.assertEqual(self.project.read_text(), result)
+
+    def test_existing_file_reference_repairs_missing_build_or_membership(self):
+        self.source('Conversation.swift')
+        register(self.root)
+        original = self.project.read_text()
+        for pattern in [r'[^\n]*isa = PBXBuildFile;[^\n]*\n',
+                        r'[^\n]* /\* Conversation.swift in Sources \*/,\n']:
+            with self.subTest(pattern=pattern):
+                self.project.write_text(re.sub(pattern, '', original))
+                register(self.root)
+                self.assertEqual(self.project.read_text(), original)
 
 
 if __name__ == '__main__':

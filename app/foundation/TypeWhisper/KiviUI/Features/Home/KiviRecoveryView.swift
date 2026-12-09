@@ -29,22 +29,22 @@ struct KiviRecoveryView: View {
     @State private var pendingDiscard: DictationRecoveryViewModel.RecoveryItem?
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: KiviSpace.s24) {
                 Text("pick up where you left off").font(KiviTheme.serif(30))
                 Text("cancelled and interrupted recordings stay here. listen to a take, then recover its words. recovered words appear here for you to copy. history follows your existing settings.")
-                    .font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
+                    .font(KiviType.body).foregroundStyle(KiviTheme.muted)
                 if recovery.recoveries.isEmpty {
                     Label(recovery.isRecoveryStorageDisabled ? "recording recovery is turned off" : "no recordings to recover", systemImage: "waveform")
-                        .font(KiviTheme.body(17)).padding(.vertical, 24)
+                        .font(KiviType.titleRegular).padding(.vertical, KiviSpace.s24)
                 } else {
                     KiviRecoveryChoice(title: "recording", selection: $recovery.selectedRecoveryID,
                                        options: recovery.recoveries.map { ($0.id as String?, $0.fileName) })
                         .disabled(recovery.isProcessing)
-                    HStack(spacing: 10) {
+                    HStack(spacing: KiviSpace.s12) {
                         Button("listen") { play() }.buttonStyle(KiviButton())
                         Button("stop playback") { player?.stop() }.buttonStyle(KiviButton())
                         Spacer()
-                        Button("discard…") { pendingDiscard = recovery.selectedRecovery }.buttonStyle(KiviButton())
+                        Button("discard…") { pendingDiscard = recovery.selectedRecovery }.buttonStyle(KiviButton(.quiet))
                     }.disabled(recovery.isProcessing)
                     KiviRecoveryChoice(title: "speech engine", selection: $recovery.selectedEngine,
                                        options: [(nil, "use my current engine")] + recovery.availableEngines
@@ -57,26 +57,26 @@ struct KiviRecoveryView: View {
                             .disabled(recovery.isProcessing)
                     }
                     Text("uses your selected engine and existing language settings. a cloud engine sends this recording to its provider.")
-                        .font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+                        .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
                     if !recovery.canTranscribe && !recovery.isProcessing {
                         Text("this engine is not ready. choose a configured engine above, or prepare it in Settings → speech engine.")
-                            .font(KiviTheme.body(13)).foregroundStyle(KiviTheme.muted)
+                            .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                     }
                     HStack {
-                        if recovery.isProcessing { ProgressView().controlSize(.small); Text("recovering your words…").font(KiviTheme.body(14)) }
+                        if recovery.isProcessing { ProgressView().controlSize(.small); Text("recovering your words…").font(KiviType.body) }
                         Spacer()
                         Button("try transcription again") { player?.stop(); recovery.transcribe() }
                             .buttonStyle(KiviButton(primary: true)).disabled(!recovery.canTranscribe)
                     }
                 }
                 if let error = recovery.errorMessage ?? playbackError {
-                    Text(error).font(KiviTheme.body(14)).foregroundStyle(.red).textSelection(.enabled)
+                    Text(error).font(KiviType.body).foregroundStyle(.red).textSelection(.enabled)
                 }
                 if let text = recovery.recoveredText {
                     Divider()
                     Text("recovered words").font(KiviTheme.serif(23))
-                    if let name = recovery.lastSavedRecoveryFileName { Text(name).font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted) }
-                    Text(text).font(KiviTheme.body(16)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    if let name = recovery.lastSavedRecoveryFileName { Text(name).font(KiviType.caption).foregroundStyle(KiviTheme.muted) }
+                    Text(text).font(KiviType.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     HStack {
                         Button("copy") { AppModel.shared.copy(text) }.buttonStyle(KiviButton(primary: true))
                         Button("open takes") {
@@ -89,23 +89,23 @@ struct KiviRecoveryView: View {
                         }.buttonStyle(KiviButton())
                     }
                 }
-            }.padding(30).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(KiviSpace.s32).frame(maxWidth: .infinity, alignment: .leading)
         }.foregroundStyle(KiviTheme.ink).background(KiviTheme.background)
             .preferredColorScheme(workspace.saved.appearance == "system" ? nil : workspace.saved.appearance == "light" ? .light : .dark)
             .onAppear { recovery.refreshRecoveries() }
             .onDisappear { player?.stop() }
             .onChange(of: recovery.selectedRecoveryID) { _, _ in player?.stop(); playbackError = nil }
             .sheet(item: $pendingDiscard) { take in
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("discard this recording?").font(KiviTheme.serif(27))
-                    Text(take.fileName).font(KiviTheme.body(14)).textSelection(.enabled)
-                    Text("this removes the saved audio from recovery. it cannot be undone.").font(KiviTheme.body(14)).foregroundStyle(KiviTheme.muted)
+                VStack(alignment: .leading, spacing: KiviSpace.s20) {
+                    Text("discard this recording?").font(KiviType.display)
+                    Text(take.fileName).font(KiviType.body).textSelection(.enabled)
+                    Text("this removes the saved audio from recovery. it cannot be undone.").font(KiviType.body).foregroundStyle(KiviTheme.muted)
                     HStack {
-                        Button("cancel") { pendingDiscard = nil }.buttonStyle(KiviButton()).keyboardShortcut(.cancelAction)
+                        Button("cancel") { pendingDiscard = nil }.buttonStyle(KiviButton(.quiet)).keyboardShortcut(.cancelAction)
                         Spacer()
                         Button("discard recording", role: .destructive) { player?.stop(); recovery.discardRecovery(take); pendingDiscard = nil }.buttonStyle(KiviButton())
                     }
-                }.padding(30).frame(width: 450).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
+                }.padding(KiviSpace.s32).frame(width: 450).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
             }
     }
     private func play() {
@@ -122,8 +122,8 @@ private struct KiviRecoveryChoice: View {
     @State private var isOpen = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(KiviTheme.body(12)).foregroundStyle(KiviTheme.muted)
+        VStack(alignment: .leading, spacing: KiviSpace.s8) {
+            Text(title).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
             Button { isOpen.toggle() } label: {
                 HStack {
                     Text(options.first(where: { $0.0 == selection })?.1 ?? "choose a \(title)")
@@ -136,7 +136,7 @@ private struct KiviRecoveryChoice: View {
             .accessibilityLabel(title)
             .popover(isPresented: $isOpen) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: KiviSpace.s6) {
                         ForEach(options.indices, id: \.self) { index in
                             Button {
                                 selection = options[index].0
@@ -151,7 +151,7 @@ private struct KiviRecoveryChoice: View {
                             .buttonStyle(KiviButton())
                             .accessibilityAddTraits(selection == options[index].0 ? .isSelected : [])
                         }
-                    }.padding(14)
+                    }.padding(KiviSpace.s16)
                 }
                 .frame(width: 420, height: min(320, CGFloat(options.count * 48 + 28)))
                 .foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)

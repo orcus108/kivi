@@ -69,6 +69,18 @@ enum IntentTextPipeline {
         defaults.object(forKey: key) as? Bool ?? true
     }
 
+    /// Only wait for website context when it can change the first matching rule.
+    static func needsDestinationURL(bundleID: String?, defaults: UserDefaults = .standard) -> Bool {
+        let manual = IntentTextStyle(rawValue: defaults.string(forKey: styleKey) ?? "automatic") ?? .automatic
+        guard manual == .automatic else { return false }
+        for rule in rules(defaults: defaults) where rule.style != .automatic {
+            guard rule.bundleID.isEmpty || rule.bundleID == bundleID else { continue }
+            if !rule.host.isEmpty { return true }
+            if !rule.bundleID.isEmpty { return false }
+        }
+        return false
+    }
+
     static func transform(_ text: String, style: IntentTextStyle, cleanup: Bool, structure: Bool, protectedTerms: [String] = []) -> String {
         guard style != .literal else { return text }
         var result = text

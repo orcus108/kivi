@@ -10,6 +10,8 @@ struct HomeSettingsView: View {
 
     var body: some View {
         dashboardView
+            .onAppear { statistics.beginObserving() }
+            .onDisappear { statistics.endObserving() }
     }
 
     private var dashboardView: some View {
@@ -40,7 +42,6 @@ struct HomeSettingsView: View {
                     recentTranscriptionsSection
 
                     #if DEBUG
-                    if !AppConstants.isScreenshotAutomation {
                         HStack(spacing: 8) {
                             Spacer()
                             Button("Seed Demo Data") {
@@ -60,7 +61,6 @@ struct HomeSettingsView: View {
                             .foregroundStyle(.red)
                             .font(.caption)
                         }
-                    }
                     #endif
                 }
                 .padding(.horizontal, SettingsLayoutMetrics.pagePadding)

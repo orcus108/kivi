@@ -39,7 +39,7 @@ enum KiviSettingsSection: String, CaseIterable, Identifiable {
     private var keywords: String {
         switch self {
         case .general: "appearance light dark system animation motion login startup welcome demo"
-        case .writing: "light cleanup hesitations repeats automatic structure format spoken lists paragraphs literal mode text dictionary shortcuts styles rules learning corrections Groq Gemini provider for you conversation model local"
+        case .writing: "light cleanup hesitations repeats automatic structure format spoken lists paragraphs literal mode text dictionary shortcuts styles rules learning corrections Groq Gemini provider chat for you conversation model local"
         case .keyboardShortcuts: "hotkey key hold tap toggle paste copy undo workflow keyboard"
         case .recording: "microphone input device audio test level cancel Escape live typing recovery interrupted"
         case .recordingIndicator: "orb pill visibility position top bottom preview screen captures sharing sounds spoken feedback"
