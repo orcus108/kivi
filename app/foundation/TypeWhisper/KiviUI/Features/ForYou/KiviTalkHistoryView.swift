@@ -3,6 +3,7 @@ import SwiftUI
 struct KiviTalkHistoryView: View {
     @ObservedObject var conversation: KiviTalkConversation
     @Binding var removingChange: UUID?
+    var hasHabits = false
 
     private var visibleChanges: [KiviTalkChangeRecord] {
         conversation.changes.filter { $0.state != .removed && $0.state != .undone }
@@ -16,19 +17,18 @@ struct KiviTalkHistoryView: View {
                     Button("try again") { conversation.refreshChanges() }.buttonStyle(KiviButton())
                 }.padding(KiviSpace.s20)
             }
-            if visibleChanges.isEmpty && conversation.historyError == nil {
-                Text("Nothing yet. When you save something I suggest in our conversation, it shows up here.")
+            if !hasHabits && visibleChanges.isEmpty && conversation.historyError == nil {
+                Text("No saved preferences yet.")
                     .font(KiviType.footnote).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
                     .padding(KiviSpace.s20)
             }
-            ForEach(Array(visibleChanges.enumerated()), id: \.element.id) { index, record in
-                if index > 0 || conversation.historyError != nil { KiviCardDivider() }
+            ForEach(visibleChanges) { record in
+                KiviCardDivider()
                 KiviTalkHistoryRow(record: record, canUndo: conversation.canRemoveChange(record), confirmingUndo: Binding(get: { removingChange == record.id }, set: { removingChange = $0 ? record.id : nil })) {
                     conversation.removeChange(record.id)
                 }
             }
         }
-        .kiviCardSurface()
         .onAppear { conversation.refreshChanges() }
     }
 }
@@ -48,10 +48,17 @@ private struct KiviTalkHistoryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: KiviSpace.s12) {
             HStack(alignment: .top, spacing: KiviSpace.s12) {
-                VStack(alignment: .leading, spacing: KiviSpace.s8) {
-                    Text(record.instructions).font(KiviType.callout).foregroundStyle(KiviTheme.ink).lineSpacing(3)
+                if let app = record.apps.first { AppGlyph(name: app, size: 32) }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(record.apps.joined(separator: " · ")).font(KiviType.calloutStrong).foregroundStyle(KiviTheme.ink)
+                    Text(record.instructions).font(KiviType.body).foregroundStyle(KiviTheme.ink.opacity(0.8)).lineSpacing(3)
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    meta
+                    if details {
+                        Text(savedLabel).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
+                    }
+                    if record.state != .saved || !canUndo {
+                        Text(stateLabel).font(KiviType.caption).foregroundStyle(KiviTheme.danger)
+                    }
                 }
                 Spacer(minLength: 0)
                 actions
@@ -82,7 +89,7 @@ private struct KiviTalkHistoryRow: View {
 
             if confirmingUndo {
                 HStack(spacing: KiviSpace.s8) {
-                    Text("Remove this from \(record.apps.joined(separator: " and "))? Later changes stay.")
+                    Text("Remove this preference?")
                         .font(KiviType.footnote).foregroundStyle(KiviTheme.ink).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: KiviSpace.s8)
                     Button("cancel") { confirmingUndo = false }.buttonStyle(KiviButton(.quiet, size: .small))
@@ -97,28 +104,10 @@ private struct KiviTalkHistoryRow: View {
                     .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
             }
         }
-        .padding(.horizontal, KiviSpace.s20).padding(.vertical, KiviSpace.s16)
+        .padding(.vertical, 20)
         .contentShape(Rectangle())
         .onHover { over in withAnimation(KiviMotion.hover) { hovering = over } }
         .accessibilityElement(children: .contain)
-    }
-
-    private var meta: some View {
-        HStack(spacing: KiviSpace.s8) {
-            ForEach(record.apps, id: \.self) { app in
-                HStack(spacing: KiviSpace.s6) {
-                    AppGlyph(name: app, size: 14)
-                    Text(app).font(KiviType.captionStrong).foregroundStyle(KiviTheme.ink)
-                }
-                .padding(.leading, KiviSpace.s6).padding(.trailing, KiviSpace.s8).padding(.vertical, 3)
-                .background(KiviTheme.wash.opacity(KiviTint.rest), in: Capsule())
-            }
-            Text(savedLabel).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
-                .help(record.date.formatted(date: .complete, time: .shortened))
-            if record.state != .saved || !canUndo {
-                Text("·  " + stateLabel).font(KiviType.caption).foregroundStyle(KiviTheme.danger)
-            }
-        }
     }
 
     private var actions: some View {
@@ -132,7 +121,7 @@ private struct KiviTalkHistoryRow: View {
             .focused($actionFocused)
             if record.state == .saved && canUndo {
                 Button { confirmingUndo = true; details = false } label: {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "trash").font(.system(size: 11, weight: .semibold))
                 }
                 .buttonStyle(KiviButton(.quiet, size: .small))
                 .help("remove")
@@ -142,7 +131,7 @@ private struct KiviTalkHistoryRow: View {
             }
         }
         // Faint at rest rather than hidden, so VoiceOver and the keyboard can always reach them; full strength on hover or focus.
-        .opacity(showsActions ? 1 : 0.35)
+        .opacity(showsActions ? 1 : 0.8)
     }
 
     private var savedLabel: String {
@@ -220,11 +209,11 @@ struct KiviTalkModelSettings: View {
     @ObservedObject var conversation: KiviTalkConversation
     var body: some View {
         VStack(alignment: .leading, spacing: KiviSpace.s16) {
-            Text("chat model").font(KiviType.calloutStrong)
-            KiviSettingsChoices(label: "chat model", selection: Binding(get: { conversation.usesGroq }, set: { conversation.selectGroq($0) }),
-                                options: [(true, "Groq"), (false, "on this Mac")])
+            Text("where to process your messages").font(KiviType.calloutStrong)
+            KiviSettingsChoices(label: "where to process your messages", selection: Binding(get: { conversation.usesGroq }, set: { conversation.selectGroq($0) }),
+                                options: [(true, "free cloud"), (false, "on this Mac")])
                 .disabled(conversation.busy || conversation.listening || conversation.transcribing)
-            Text(conversation.usesGroq ? "Groq interprets conversation requests using your saved key. On this Mac keeps the conversation local." : "Conversation requests are interpreted locally, without an API key.")
+            Text(conversation.usesGroq ? "Your chat and writing preferences may be sent to Groq, Gemini or OpenRouter." : "Your messages stay on this Mac.")
                 .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
         }.padding(KiviSpace.s20)
     }

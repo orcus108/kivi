@@ -25,7 +25,7 @@ struct HistoryView: View {
             prompt: String(localized: "Search History")
         )
         .toolbar { workspaceToolbar }
-        .alert(
+        .kiviConfirmation(
             String(localized: "Save Changes?"),
             isPresented: unsavedChangesBinding
         ) {
@@ -42,10 +42,9 @@ struct HistoryView: View {
         } message: {
             Text(String(localized: "Save or discard your changes before leaving this entry."))
         }
-        .confirmationDialog(
+        .kiviConfirmation(
             deleteConfirmationTitle,
-            isPresented: $showingDeleteConfirmation,
-            titleVisibility: .visible
+            isPresented: $showingDeleteConfirmation
         ) {
             Button(String(localized: "Delete"), role: .destructive) {
                 deleteRecords(with: deleteCandidateIDs)
@@ -552,6 +551,10 @@ private struct HistoryWindowCloseGuard: NSViewRepresentable {
         }
 
         private func closeAfterConfirmation() {
+            if KiviNavigation.shared.current == .history {
+                KiviNavigation.shared.remove(.history)
+                return
+            }
             guard let window else { return }
             isClosingAfterConfirmation = true
             window.performClose(nil)

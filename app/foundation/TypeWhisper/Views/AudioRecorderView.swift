@@ -551,10 +551,9 @@ private struct RecordingRow: View {
             }
             .disabled(viewModel.isRetranscribing(item))
         }
-        .confirmationDialog(
+        .kiviConfirmation(
             String(localized: "recorder.retranscribeConfirmation.title"),
-            isPresented: $showRetranscriptionConfirmation,
-            titleVisibility: .visible
+            isPresented: $showRetranscriptionConfirmation
         ) {
             Button(String(localized: "recorder.retranscribe"), role: .destructive) {
                 viewModel.transcribeRecording(item)

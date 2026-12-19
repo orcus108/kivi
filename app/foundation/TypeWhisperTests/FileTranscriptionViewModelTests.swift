@@ -980,7 +980,10 @@ final class FileTranscriptionViewModelTests: XCTestCase {
         viewModel.selectedRecoveryID = selectedRecoveryURL.path
 
         XCTAssertEqual(Set(viewModel.recoveries.map(\.url)), Set([olderRecoveryURL, selectedRecoveryURL]))
-        viewModel.transcribe()
+        viewModel.transcribe(expectedProvider: "changed-provider")
+        XCTAssertFalse(viewModel.isProcessing)
+        viewModel.transcribe(expectedProvider: "parakeet")
+        viewModel.selectedEngine = "another-provider"
         try await waitForRecoveryToSave(viewModel, historyService: historyService)
 
         XCTAssertEqual(capturedLanguageSelection, .hints(["de", "en"]))

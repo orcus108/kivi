@@ -2,7 +2,7 @@ import SwiftUI
 
 /// One decision at a time: source → review → explicit import.
 struct KiviDictionaryImportView: View {
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @StateObject private var model = AppVocabularyImportViewModel(destination: .dictionary)
     @State private var hasChosenApp = false
     private let sources: [AppVocabularyImport.Source] = [.wisprFlow, .handy, .aquaVoice]
@@ -27,7 +27,7 @@ struct KiviDictionaryImportView: View {
         }
         .padding(KiviSpace.s32).frame(width: 580)
         .foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
-        .onExitCommand { dismiss() }
+        .background(KiviEscapeCapture(enabled: true) { dismiss() })
         .onDisappear { model.reset() }
     }
 
@@ -83,7 +83,9 @@ struct KiviDictionaryImportView: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: KiviSpace.s16) {
-            Text("from \(model.source.name). uncheck anything you don’t want to bring over.")
+            let newCount = model.rows.filter { $0.outcome == .add }.count
+            let existing = model.rows.filter { $0.outcome == .duplicate }.count
+            Text("\(newCount) new · \(existing) already here · \(model.rows.count - newCount - existing) conflicts skipped")
                 .font(KiviType.body).foregroundStyle(KiviTheme.muted)
             if model.rows.isEmpty {
                 Text("no words were found in this dictionary.").font(KiviType.callout).padding(.vertical, KiviSpace.s24)

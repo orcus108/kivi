@@ -6,75 +6,19 @@ import TypeWhisperPluginSDK
 final class PluginSettingsWindowManager {
     static let shared = PluginSettingsWindowManager()
 
-    private var windows: [String: NSWindow] = [:]
-    private var delegates: [String: PluginSettingsWindowDelegate] = [:]
-
-    func managedWindow(for pluginId: String) -> NSWindow? {
-        windows[pluginId]
-    }
-
     func closeWindow(for pluginId: String) {
-        guard let window = windows.removeValue(forKey: pluginId) else { return }
-
-        delegates.removeValue(forKey: pluginId)
-        window.delegate = nil
-        window.close()
-
-        // A closed NSWindow with isReleasedWhenClosed=false retains its hosting view.
-        // Tear down the plugin-owned SwiftUI graph before its runtime registration is removed.
-        window.contentView = nil
+        KiviNavigation.shared.remove(.plugin(pluginId))
     }
 
     func present(_ plugin: LoadedPlugin) {
         guard let settingsView = plugin.instance.settingsView else { return }
         let layout = plugin.instance as? any PluginSettingsWindowLayoutProviding
-        let preferredSize = layout?.preferredSettingsWindowSize ?? CGSize(width: 560, height: 440)
-        let minimumSize = layout?.minimumSettingsWindowSize ?? CGSize(width: 500, height: 400)
-        let settingsViewManagesScrolling = layout?.settingsViewManagesScrolling ?? false
-
-        if let window = windows[plugin.id] {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
+        let id = plugin.id
+        KiviNavigation.shared.push(.plugin(id), plugin.manifest.name) {
+            PluginSettingsWindowContent(settingsView: settingsView,
+                settingsViewManagesScrolling: layout?.settingsViewManagesScrolling ?? false)
+                .environment(\.pluginSettingsClose, { KiviNavigation.shared.remove(.plugin(id)) })
         }
-
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: preferredSize),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        let hostingView = NSHostingView(
-            rootView: PluginSettingsWindowContent(
-                settingsView: settingsView,
-                settingsViewManagesScrolling: settingsViewManagesScrolling
-            )
-                .environment(\.pluginSettingsClose, { [weak window] in
-                    window?.close()
-                })
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        )
-        hostingView.sizingOptions = []
-        window.title = plugin.manifest.name
-        window.contentMinSize = minimumSize
-        window.isReleasedWhenClosed = false
-        window.contentView = hostingView
-
-        let autosaveName = "plugin-settings.\(plugin.id)"
-        if !window.setFrameUsingName(autosaveName) {
-            window.center()
-        }
-        window.setFrameAutosaveName(autosaveName)
-
-        let delegate = PluginSettingsWindowDelegate(pluginId: plugin.id) { [weak self] pluginId in
-            self?.windows[pluginId] = nil
-            self?.delegates[pluginId] = nil
-        }
-        delegates[plugin.id] = delegate
-        windows[plugin.id] = window
-        window.delegate = delegate
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
     }
 }
 
@@ -97,20 +41,6 @@ private struct PluginSettingsWindowContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-    }
-}
-
-private final class PluginSettingsWindowDelegate: NSObject, NSWindowDelegate {
-    private let pluginId: String
-    private let onClose: (String) -> Void
-
-    init(pluginId: String, onClose: @escaping (String) -> Void) {
-        self.pluginId = pluginId
-        self.onClose = onClose
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        onClose(pluginId)
     }
 }
 
@@ -313,7 +243,7 @@ struct PluginSettingsView: View {
         .onChange(of: selectedTab) { _, _ in
             normalizeDiscoverState()
         }
-        .alert(String(localized: "Uninstall Plugin"), isPresented: $showUninstallAlert, presenting: pluginToUninstall) { plugin in
+        .kiviConfirmation(String(localized: "Uninstall Plugin"), isPresented: $showUninstallAlert, presenting: pluginToUninstall) { plugin in
             Button(String(localized: "Uninstall"), role: .destructive) {
                 do {
                     try registryService.uninstallPlugin(plugin.id, deleteData: true)
@@ -328,7 +258,7 @@ struct PluginSettingsView: View {
         } message: { plugin in
             Text(String(localized: "Are you sure you want to uninstall \(plugin.manifest.name)? This will remove the plugin and its data."))
         }
-        .alert(
+        .kiviConfirmation(
             String(localized: "Replace Legacy Plugin Bundle"),
             isPresented: .init(
                 get: { pendingBoundaryUpgradePlugin != nil },
@@ -358,7 +288,7 @@ struct PluginSettingsView: View {
         } message: { plugin in
             Text(boundaryUpgradeMessage(for: plugin, notice: pendingBoundaryUpgradeNotice))
         }
-        .alert(
+        .kiviConfirmation(
             String(localized: "Remove Incompatible Plugin Bundle"),
             isPresented: .init(
                 get: { incompatibleBundleToRemove != nil },
@@ -380,44 +310,44 @@ struct PluginSettingsView: View {
         } message: { bundle in
             Text(String(localized: "Remove \(bundle.pluginName)? This will delete the incompatible plugin bundle, its stored data, and its credentials."))
         }
-        .alert(String(localized: "Install Failed"), isPresented: .init(
+        .kiviConfirmation(String(localized: "Install Failed"), isPresented: .init(
             get: { installFromFileError != nil },
             set: { if !$0 { installFromFileError = nil } }
         )) {
-            Button(String(localized: "OK")) { installFromFileError = nil }
+            Button(String(localized: "OK"), role: .cancel) { installFromFileError = nil }
         } message: {
             if let error = installFromFileError {
                 Text(error)
             }
         }
-        .alert(String(localized: "Uninstall Failed"), isPresented: .init(
+        .kiviConfirmation(String(localized: "Uninstall Failed"), isPresented: .init(
             get: { uninstallError != nil },
             set: { if !$0 { uninstallError = nil } }
         )) {
-            Button(String(localized: "OK")) { uninstallError = nil }
+            Button(String(localized: "OK"), role: .cancel) { uninstallError = nil }
         } message: {
             if let error = uninstallError {
                 Text(error)
             }
         }
-        .alert(String(localized: "Could Not Remove Plugin Bundle"), isPresented: .init(
+        .kiviConfirmation(String(localized: "Could Not Remove Plugin Bundle"), isPresented: .init(
             get: { incompatibleBundleRemovalError != nil },
             set: { if !$0 { incompatibleBundleRemovalError = nil } }
         )) {
-            Button(String(localized: "OK")) { incompatibleBundleRemovalError = nil }
+            Button(String(localized: "OK"), role: .cancel) { incompatibleBundleRemovalError = nil }
         } message: {
             if let error = incompatibleBundleRemovalError {
                 Text(error)
             }
         }
-        .alert(
+        .kiviConfirmation(
             String(localized: "Some Plugins Could Not Be Updated"),
             isPresented: .init(
                 get: { !bulkUpdateFailures.isEmpty },
                 set: { if !$0 { bulkUpdateFailures = [] } }
             )
         ) {
-            Button(String(localized: "OK")) { bulkUpdateFailures = [] }
+            Button(String(localized: "OK"), role: .cancel) { bulkUpdateFailures = [] }
         } message: {
             Text(bulkUpdateFailureMessage)
         }
@@ -1921,7 +1851,7 @@ private struct InstalledPluginRow: View {
         .onReceive(activityTimer) { _ in
             refreshPluginActivity()
         }
-        .alert(
+        .kiviConfirmation(
             String(localized: "Remove Downloaded Model"),
             isPresented: Binding(
                 get: { modelPendingDeletion != nil },
@@ -1938,14 +1868,14 @@ private struct InstalledPluginRow: View {
         } message: { model in
             Text(deleteConfirmationMessage(for: model, downloadedCount: models.count))
         }
-        .alert(
+        .kiviConfirmation(
             String(localized: "Could Not Remove Model"),
             isPresented: Binding(
                 get: { modelDeleteError != nil },
                 set: { if !$0 { modelDeleteError = nil } }
             )
         ) {
-            Button(String(localized: "OK")) { modelDeleteError = nil }
+            Button(String(localized: "OK"), role: .cancel) { modelDeleteError = nil }
         } message: {
             if let modelDeleteError {
                 Text(modelDeleteError)

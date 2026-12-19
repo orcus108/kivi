@@ -1,23 +1,20 @@
 import SwiftUI
 
 struct InsightsPage: View {
-    // Paused for now; keep the presentation available for a later design decision.
-    private let showsWritingComparison = false
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @EnvironmentObject private var model: AppModel
     @StateObject private var store: KiviInsightsStore
     @State private var report = KiviInsightReport.make(days: [], period: .all)
-    @State private var activityReport = KiviInsightReport.make(days: [], period: .week)
+    private var periodLabel: String { model.insightPeriod.days.map { "last \($0) days" } ?? "all time" }
     @FocusState private var keyboardBucket: Date?
     @FocusState private var shareFocused: Bool
     @State private var shareKeyboardInteraction = false
     @State private var hoveredBucket: Date?
     @State private var shareSnapshot: KiviInsightsShareSnapshot?
     @State private var showAllApps = false
-    @State private var entranceProgress = 0.0
-    @State private var entranceStarted = false
+
     private var reduceMotion: Bool { systemReduceMotion || model.saved.reduceMotion }
-    private var progress: Double { reduceMotion ? 1 : entranceProgress }
+    private var progress: Double { 1 }
     @AppStorage("kiviInsightsTypingWPM") private var storedTypingWPM = 52
     private var typingWPM: Int { (1...300).contains(storedTypingWPM) ? storedTypingWPM : 52 }
 
@@ -30,32 +27,39 @@ struct InsightsPage: View {
                     HStack {
                         PageTitle(title: "insights")
                         Spacer()
-                        Button { openSharePreview() } label: {
-                            Label("share", systemImage: "square.and.arrow.up")
+                        ForEach(KiviInsightPeriod.allCases) { range in
+                            Button(range.days.map { "\($0) days" } ?? "all time") { model.insightPeriod = range }
+                                .buttonStyle(KiviChoiceStyle(selected: model.insightPeriod == range))
+                                .accessibilityAddTraits(model.insightPeriod == range ? .isSelected : [])
                         }
-                        .buttonStyle(KiviButton())
-                        .focusable().focusEffectDisabled()
-                        .focused($shareFocused)
-                        .onKeyPress(.space, phases: .up) { _ in
-                            guard shareFocused else { return .ignored }
-                            openSharePreview(keyboard: true)
-                            return .handled
-                        }
-                        .onKeyPress(.tab, phases: .up) { _ in
-                            shareKeyboardInteraction = true
-                            return .ignored
-                        }
-                        .overlay {
-                            if shareFocused && shareKeyboardInteraction {
-                                RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.green.opacity(0.65))
-                                    .padding(-3).allowsHitTesting(false)
+                        if report.words > 0 && store.error == nil {
+                            Button { openSharePreview() } label: {
+                                Label("share", systemImage: "square.and.arrow.up")
                             }
+                            .buttonStyle(KiviButton())
+                            .focusable().focusEffectDisabled()
+                            .focused($shareFocused)
+                            .onKeyPress(.space, phases: .up) { _ in
+                                guard shareFocused else { return .ignored }
+                                openSharePreview(keyboard: true)
+                                return .handled
+                            }
+                            .onKeyPress(.tab, phases: .up) { _ in
+                                shareKeyboardInteraction = true
+                                return .ignored
+                            }
+                            .overlay {
+                                if shareFocused && shareKeyboardInteraction {
+                                    RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.green.opacity(0.65))
+                                        .padding(-3).allowsHitTesting(false)
+                                }
+                            }
+                            .disabled(store.loading || store.error != nil || report.words == 0)
+                            .help(report.words == 0 ? "Dictate a few words to create your recap" : "Create a shareable image of your insights")
                         }
-                        .disabled(store.loading || store.error != nil || report.words == 0)
-                        .help(report.words == 0 ? "Dictate a few words to create your recap" : "Create a shareable image of your insights")
                     }
-                    if let error = store.error {
-                        status(title: "Couldn’t load insights", message: error)
+                    if store.error != nil {
+                        status(title: "Couldn’t load insights", message: "Try loading your saved dictations again.")
                         Button("try again") { store.reload() }.buttonStyle(KiviButton(primary: true))
                     } else if store.loading && store.days.isEmpty {
                         Text("Loading insights…").font(KiviType.body).foregroundStyle(KiviTheme.muted).padding(.vertical, KiviSpace.s40)
@@ -76,17 +80,11 @@ struct InsightsPage: View {
                 }
             }
         }
-        .sheet(item: $shareSnapshot, onDismiss: restoreShareFocus) { snapshot in KiviInsightsSharePreview(snapshot: snapshot) }
+        .kiviInline(item: $shareSnapshot, onDismiss: restoreShareFocus) { snapshot in KiviInsightsSharePreview(snapshot: snapshot) }
         .onAppear { refreshReport(); store.activate() }
         .onDisappear { hoveredBucket = nil; store.deactivate() }
-        .task(id: store.revision > 0) {
-            guard store.revision > 0 else { return }
-            await animateEntrance()
-        }
-        .onChange(of: reduceMotion) {
-            if reduceMotion { entranceProgress = 1 }
-        }
         .onExitCommand { keyboardBucket = nil; hoveredBucket = nil }
+        .onChange(of: model.insightPeriod) { refreshReport(); keyboardBucket = nil; hoveredBucket = nil; showAllApps = false }
         .onChange(of: store.revision) { refreshReport(); keyboardBucket = nil; hoveredBucket = nil }
     }
 
@@ -109,91 +107,29 @@ struct InsightsPage: View {
         }
     }
 
-    @MainActor private func animateEntrance() async {
-        guard !entranceStarted else { return }
-        entranceStarted = true
-        guard !reduceMotion else { entranceProgress = 1; return }
-        let start = ProcessInfo.processInfo.systemUptime
-        while !Task.isCancelled {
-            if reduceMotion { entranceProgress = 1; return }
-            let elapsed = min(1, (ProcessInfo.processInfo.systemUptime - start) / 0.75)
-            // A single eased clock keeps numbers and charts in step, with exact endpoints.
-            entranceProgress = elapsed >= 1 ? 1 : 1 - pow(1 - elapsed, 3)
-            if elapsed >= 1 { return }
-            do { try await Task.sleep(for: .milliseconds(16)) }
-            catch { return }
-        }
-    }
-
-    private func counted(_ value: Int) -> String { Int((Double(value) * progress).rounded(.down)).formatted() }
+    private func counted(_ value: Int) -> String { value.formatted() }
 
     private func refreshReport() {
         let now = Date()
-        report = .make(days: store.days, period: .all, now: now)
-        activityReport = .make(days: store.days, period: .week, now: now)
+        report = .make(days: store.days, period: model.insightPeriod, now: now)
     }
 
     private var totals: some View {
         VStack(alignment: .leading, spacing: KiviSpace.s24) {
             if KiviTheme.usesIllustratedSummaries {
-                VStack(alignment: .leading, spacing: KiviSpace.s16) {
-                    KiviSummaryBanner(subject: "all-time", value: counted(report.words), caption: "words since you started",
-                                      bannerAspectRatio: 3.8, artworkPlacement: .insights)
-                    if showsWritingComparison, let comparison = conversationalWordScale {
-                        Text(comparison).font(KiviTheme.serif(22)).foregroundStyle(KiviTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .opacity(progress >= 1 ? 1 : 0)
-                            .accessibilityHidden(progress < 1)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: progress >= 1)
-                    }
-                }
+                KiviSummaryBanner(subject: "all-time", value: counted(report.words), caption: "words · \(periodLabel)",
+                                  bannerAspectRatio: 4.8, artworkPlacement: .insights)
             } else {
-            HStack(alignment: .center, spacing: KiviSpace.s32) {
                 metric(counted(report.words), "total words", finalValue: report.words.formatted(), prominent: true)
-                if showsWritingComparison, let description = report.wordScaleDescription {
-                    wordScale
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(description)
-                        .opacity(progress >= 1 ? 1 : 0)
-                        .accessibilityHidden(progress < 1)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: progress >= 1)
-                }
-            }
             }
             HStack(alignment: .top, spacing: 0) {
                 metric(speed(at: progress), "dictation speed", finalValue: speed(at: 1))
                 metricDivider
-                metric(savedTime(at: progress), "of typing saved", finalValue: savedTime(at: 1))
+                metric(savedTime(at: progress), "typing time saved", finalValue: savedTime(at: 1)).help("Compared with typing at \(typingWPM) words per minute")
                 metricDivider
                 metric(counted(report.activeDays), "active days", finalValue: report.activeDays.formatted())
             }
         }.padding(.top, KiviSpace.s4).padding(.bottom, KiviSpace.s4)
-    }
-    private var conversationalWordScale: String? {
-        guard report.words > 0 else { return nil }
-        let books = report.words / KiviInsightReport.wordsPerShortBook
-        if books > 0 {
-            return books == 1 ? "Oh, that’s enough words for a whole short book!" : "Oh, that’s enough words for \(books.formatted()) short books!"
-        }
-        guard report.words >= KiviInsightReport.wordsPerPage else { return "A little more, and you’ll have a whole page of writing." }
-        let pages = Int((Double(report.words) / Double(KiviInsightReport.wordsPerPage)).rounded())
-        return "Oh, that’s about \(pages.formatted()) \(pages == 1 ? "page" : "pages") of writing!"
-    }
-    private var wordScale: some View {
-        let books = report.words / KiviInsightReport.wordsPerShortBook
-        let pages = Int((Double(report.words) / Double(KiviInsightReport.wordsPerPage)).rounded())
-        let lessThanPage = report.words < KiviInsightReport.wordsPerPage
-        return VStack(alignment: .trailing, spacing: KiviSpace.s6) {
-            Text(books > 0 ? "Enough words for" : lessThanPage ? "Less than" : "That’s about")
-                .font(KiviType.body).foregroundStyle(KiviTheme.muted)
-            Text(books > 0 ? "\(books.formatted()) \(books == 1 ? "short book" : "short books")" : lessThanPage ? "1 page" : "\(pages.formatted()) \(pages == 1 ? "page" : "pages")")
-                .font(KiviTheme.medium(42)).foregroundStyle(KiviTheme.ink)
-                .lineLimit(1).minimumScaleFactor(0.65)
-            if books == 0 {
-                Text("of writing!").font(KiviType.body).foregroundStyle(KiviTheme.muted)
-            }
-        }.multilineTextAlignment(.trailing)
     }
     private var metricDivider: some View { Rectangle().fill(KiviTheme.line).frame(width: 1, height: 52).padding(.horizontal, KiviSpace.s24) }
     private func speed(at progress: Double) -> String {
@@ -209,41 +145,59 @@ struct InsightsPage: View {
     }
     private func metric(_ value: String, _ label: String, finalValue: String, prominent: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: KiviSpace.s8) {
-            Text(value).font(KiviTheme.medium(prominent ? 64 : 29)).monospacedDigit().foregroundStyle(prominent ? KiviTheme.green : KiviTheme.ink).lineLimit(1).minimumScaleFactor(0.7)
+            Self.steadyDigits(value).font(KiviTheme.medium(prominent ? 64 : 29)).foregroundStyle(prominent ? KiviTheme.green : KiviTheme.ink).lineLimit(1).minimumScaleFactor(0.7)
             Text(label).font(KiviType.body).foregroundStyle(KiviTheme.muted)
         }.frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore).accessibilityLabel("\(label), \(finalValue)")
     }
+    /// Matter's tabular-figure feature also widens the space to a figure width ("173   WPM"),
+    /// so only the digit runs get fixed widths; that still keeps counting numbers steady.
+    static func steadyDigits(_ value: String) -> Text {
+        var result = Text(verbatim: "")
+        var run = "", runIsDigits = false
+        func flush() {
+            guard !run.isEmpty else { return }
+            result = result + (runIsDigits ? Text(verbatim: run).monospacedDigit() : Text(verbatim: run))
+            run = ""
+        }
+        for character in value {
+            let isDigit = character.isNumber || ((character == "," || character == ".") && runIsDigits)
+            if isDigit != runIsDigits { flush(); runIsDigits = isDigit }
+            run.append(character)
+        }
+        flush()
+        return result
+    }
     private var activity: some View {
         VStack(alignment: .leading, spacing: KiviSpace.s16) {
             HStack {
-                Text("last 7 days").font(KiviType.title)
+                Text("words").font(KiviType.title)
                 Spacer()
             }
             Text(bucketCaption).font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                 .frame(height: 32, alignment: .topLeading)
             GeometryReader { geometry in
                 HStack(alignment: .bottom, spacing: KiviSpace.s6) {
-                    ForEach(activityReport.buckets) { bucket in bucketColumn(bucket, height: geometry.size.height) }
+                    ForEach(report.buckets) { bucket in bucketColumn(bucket, height: geometry.size.height) }
                 }
             }.frame(minHeight: 126)
                 .onHover { inside in if !inside { hoveredBucket = nil } }
         }.frame(maxHeight: .infinity, alignment: .topLeading).padding(KiviSpace.s20).insightPanel()
     }
-    private var focusedBucket: KiviInsightBucket? { activityReport.buckets.first { $0.id == hoveredBucket } }
+    private var focusedBucket: KiviInsightBucket? { report.buckets.first { $0.id == hoveredBucket } }
     private var bucketCaption: String {
-        guard let bucket = focusedBucket else { return "\(activityReport.words.formatted()) words" }
+        guard let bucket = focusedBucket else { return "\(report.words.formatted()) words" }
         return "\(dateRange(bucket.id, bucket.end)) · \(bucket.words.formatted()) words"
     }
     private func bucketColumn(_ bucket: KiviInsightBucket, height: CGFloat) -> some View {
-        let peak = max(1, activityReport.buckets.map(\.words).max() ?? 1)
+        let peak = max(1, report.buckets.map(\.words).max() ?? 1)
         let highlighted = hoveredBucket == bucket.id
         return VStack(spacing: KiviSpace.s8) {
             Spacer(minLength: 0)
             RoundedRectangle(cornerRadius: 3)
                 .fill(KiviTheme.green.opacity(highlighted ? 1 : 0.9))
                 .frame(height: bucket.words > 0 ? max(4, (height - 32) * Double(bucket.words) / Double(peak)) * progress : 2)
-            Text(bucket.id.formatted(.dateTime.weekday(.abbreviated)))
+            Text(model.insightPeriod == .week ? bucket.id.formatted(.dateTime.weekday(.abbreviated)) : (report.buckets.firstIndex(where: { $0.id == bucket.id }) ?? 0).isMultiple(of: 3) ? bucket.id.formatted(.dateTime.month(.defaultDigits).day()) : " ")
                 .font(KiviType.caption).foregroundStyle(highlighted ? KiviTheme.ink : KiviTheme.muted)
                 .lineLimit(1).minimumScaleFactor(0.8)
         }.frame(maxWidth: .infinity).frame(height: height).contentShape(Rectangle())
@@ -271,8 +225,7 @@ struct InsightsPage: View {
             VStack(spacing: 0) {
                 ForEach(showAllApps ? report.apps : Array(report.apps.prefix(3))) { app in
                     InsightAppRow(app: app, total: report.count, progress: progress) {
-                        model.history.source = app.name; model.history.kind = "speech"; model.history.period = "all time"
-                        model.history.search = ""; model.page = .record
+                        model.history.scope(to: app.name, range: model.insightPeriod); model.page = .record
                     }
                 }
             }
@@ -286,10 +239,10 @@ struct InsightsPage: View {
     }
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: KiviSpace.s16) {
-            Text("No saved dictations").font(KiviType.title)
-            Text("Dictations saved in History will appear here.")
+            Text("No saved dictations · \(periodLabel)").font(KiviType.title)
+            Text(model.incognito || UserDefaults.standard.object(forKey: UserDefaultsKeys.historyEnabled) as? Bool == false ? "History is paused." : KiviPractice.instruction)
                 .font(KiviType.body).foregroundStyle(KiviTheme.muted)
-            Button("go to record") { model.page = .record }.buttonStyle(KiviButton(.primary))
+            Button("practice dictation") { model.showWelcome = true }.buttonStyle(KiviButton(.primary))
         }.frame(maxWidth: .infinity, alignment: .leading).padding(KiviSpace.s24).insightPanel()
     }
     private func status(title: String, message: String) -> some View {

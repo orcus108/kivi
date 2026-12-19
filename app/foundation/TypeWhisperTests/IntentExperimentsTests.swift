@@ -1,4 +1,6 @@
+import SwiftUI
 import XCTest
+import AppKit
 import ApplicationServices
 import TypeWhisperPluginSDK
 @testable import TypeWhisper
@@ -65,6 +67,51 @@ final class IntentExperimentsTests: XCTestCase {
         XCTAssertEqual(IntentTextPipeline.style(bundleID: "browser", url: "https://example.com", defaults: defaults), .conversation)
         defaults.set("literal", forKey: IntentTextPipeline.styleKey)
         XCTAssertEqual(IntentTextPipeline.style(bundleID: "browser", url: "https://example.com", defaults: defaults), .literal)
+    }
+
+    func testOpenAIFallbackRequiresConsentAndStopsAfterOneBackup() async throws {
+        let directory = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(directory) }
+        let dictionary = DictionaryService(appSupportDirectory: directory)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("on", forKey: KiviOpenAICleanup.modeKey)
+        let input = "Call me tomorrow"
+        for scenario in ["local", "success", "missing", "timeout", "both fail", "revoked", "private", "unsafe", "cancel", "changed"] {
+            defaults.set(scenario == "local" ? "none" : "groq", forKey: KiviOpenAICleanup.fallbackKey)
+            var calls: [CleanupProvider] = []
+            var eligible = true
+            do {
+                let result = try await IntentDictationProcessor.process(input, style: .standard, dictionary: dictionary,
+                    provider: .openAI, fallback: scenario == "changed" ? .gemini : .groq,
+                    stillEligible: { eligible }, defaults: defaults,
+                    keyFor: { scenario == "missing" && $0 == .openAI ? nil : "synthetic" },
+                    send: { _, text, provider in
+                        calls.append(provider)
+                        XCTAssertEqual(text, input)
+                        if provider == .groq {
+                            if scenario == "both fail" { throw KiviOpenAICleanup.Failure.unavailable }
+                            return text + "."
+                        }
+                        switch scenario {
+                        case "success": return text
+                        case "revoked": defaults.removeObject(forKey: KiviOpenAICleanup.fallbackKey)
+                        case "private": eligible = false
+                        case "unsafe": throw KiviOpenAICleanup.Failure.unsafe
+                        case "cancel": throw CancellationError()
+                        case "timeout": throw URLError(.timedOut)
+                        default: break
+                        }
+                        throw KiviOpenAICleanup.Failure.key
+                    })
+                XCTAssertNotEqual(scenario, "cancel")
+                XCTAssertEqual(result.text, ["missing", "timeout"].contains(scenario) ? input + "." : input, scenario)
+            } catch is CancellationError { XCTAssertEqual(scenario, "cancel") }
+            let expected: [CleanupProvider] = scenario == "missing" ? [.groq] :
+                ["both fail", "timeout"].contains(scenario) ? [.openAI, .groq] : [.openAI]
+            XCTAssertEqual(calls, expected, scenario)
+        }
     }
 
     func testDictionaryIsAppliedBeforeLocalCleanupAndLiteralSkipsIt() async throws {
@@ -162,6 +209,98 @@ final class IntentExperimentsTests: XCTestCase {
         XCTAssertEqual(dictionary.corrections.first?.replacement, "Rohann")
     }
 
+    func testExactEditsRequireOneWholeMatch() throws {
+        XCTAssertEqual(try KiviExactEdit.apply("Replace Tuesday with Friday.", to: "🌿 Tuesday, Tuesdays."), "🌿 Friday, Tuesdays.")
+        XCTAssertThrowsError(try KiviExactEdit.apply("change 15 to 50", to: "150"))
+        XCTAssertThrowsError(try KiviExactEdit.apply("replace Lee with Li", to: "Lee or Lee"))
+        XCTAssertNil(try KiviExactEdit.apply("make it warmer", to: "Hello"))
+        XCTAssertFalse(HotkeySlotType.kiviEdit.startsDictation)
+    }
+
+    func testRevisionsUsePreviewAndPreserveItOnFailure() async throws {
+        let editor = IntentSelectionEditor(client: FixtureEditor())
+        editor.openTyped()
+        editor.source = "Tuesday in May"
+        for (request, expected) in [("replace Tuesday with Friday", "Friday in May"),
+                                    ("replace May with June", "Friday in June"),
+                                    ("replace May with July", "Friday in June")] {
+            editor.instruction = request
+            editor.rewrite()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(editor.result, expected)
+            XCTAssertFalse(editor.canApply)
+            XCTAssertEqual(editor.source, "Tuesday in May")
+        }
+        editor.instruction = ""
+        XCTAssertTrue(editor.hasCurrentPreview)
+        editor.source = "New message"
+        XCTAssertFalse(editor.hasCurrentPreview)
+    }
+
+    func testSingleWindowWritingAndRecoveryAtMinimumSize() throws {
+        let navigation = KiviNavigation.shared
+        let editor = IntentSelectionEditor(client: FixtureEditor())
+        let model = AppModel.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("KiviWorkspace-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        print("Kivi synthetic workspace previews: " + folder.path)
+        defer { navigation.clear() }
+        let windows = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        func render(_ name: String, dark: Bool) throws {
+            let root = RootView().environmentObject(model)
+            let data = try XCTUnwrap(KiviGallerySnapshot.png(root, dark: dark,
+                size: CGSize(width: 1000, height: 650), scale: 1))
+            try data.write(to: folder.appendingPathComponent(name + ".png"))
+            XCTAssertEqual(Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init)), windows)
+        }
+        editor.openTyped()
+        editor.source = "Meet Tuesday"
+        navigation.push(.editor, "edit") { KiviSelectionEditorView(editor: editor) }
+        try render("edit", dark: false)
+        navigation.push(.recovery, "recovery") { KiviRecoveryView() }
+        try render("recovery", dark: true)
+        navigation.back()
+        XCTAssertEqual(navigation.current, .editor)
+        XCTAssertEqual(editor.source, "Meet Tuesday")
+    }
+
+    func testWritingPanelRendersAtMinimumSizeInBothAppearances() async throws {
+        let editor = IntentSelectionEditor(client: FixtureEditor())
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("KiviWriting-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        print("Kivi synthetic writing previews: " + folder.path)
+        func render(_ state: String) throws {
+            for dark in [false, true] {
+                let data = try XCTUnwrap(KiviGallerySnapshot.png(KiviSelectionEditorView(editor: editor),
+                    dark: dark, size: CGSize(width: 820, height: 640), scale: 1))
+                let image = try XCTUnwrap(NSBitmapImageRep(data: data))
+                XCTAssertEqual(image.pixelsWide, 820)
+                XCTAssertEqual(image.pixelsHigh, 640)
+                try data.write(to: folder.appendingPathComponent(state + (dark ? "-dark.png" : "-light.png")))
+            }
+        }
+        editor.openTyped()
+        try render("empty")
+        editor.instruction = "replace Tuesday with Friday"
+        editor.source = "Tell Maya Tuesday works at 3 pm."
+        editor.rewrite()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(editor.hasCurrentPreview)
+        editor.result = "Hi Maya, Tuesday works at 3 pm."
+        try render("reply")
+        editor.instruction = "replace May with June"
+        editor.rewrite()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(editor.message.contains("one exact match"))
+        try render("ambiguous")
+    }
+
+    func testInsertionAtUTF16Caret() {
+        let guardValue = IntentSelectionGuard(text: "", range: NSRange(location: 2, length: 0), document: "🌿!")
+        XCTAssertEqual(guardValue.replacing(with: "Hi"), "🌿Hi!")
+        XCTAssertFalse(guardValue.matches(text: "", range: NSRange(location: 3, length: 0), document: "🌿!"))
+    }
+
     func testSelectionGuardRefusesDocumentRangeAndTextDrift() {
         let original = "🙂 Meet Rohan. End"
         let range = (original as NSString).range(of: "Rohan")
@@ -223,5 +362,220 @@ private struct FixtureEditor: IntentTextEditing {
     func rewrite(source: String, instruction: String) async throws -> String {
         try await Task.sleep(for: .milliseconds(20))
         return "Short preview."
+    }
+}
+
+extension IntentExperimentsTests {
+    func testSessionWordsExpireAndRespectWordBoundaries() {
+        let session = KiviSessionWords()
+        let now = Date()
+        XCTAssertEqual(KiviSessionWords.candidates("Ask Sreeram about Rizta at Ather. Sreeram will join."), ["Sreeram", "Rizta", "Ather"])
+        session.start(["Ather","ather","Rizta"], now: now)
+        XCTAssertEqual(session.active(at: now), ["Ather","Rizta"])
+        XCTAssertEqual(KiviSessionWords.spell("rather ather rizta", terms: session.active(at: now)), "rather Ather Rizta")
+        XCTAssertTrue(session.active(at: now.addingTimeInterval(3600)).isEmpty)
+        session.clear()
+        XCTAssertTrue(session.words.isEmpty)
+    }
+
+    func testVariablePhraseRequiresCompleteUtteranceAndKeepsCapturedTextLiteral() throws {
+        let template = "schedule a call with [name] on [day]"
+        let expansion = "Hi [name], free [day]? [name]"
+        let pattern = try XCTUnwrap(KiviPhrasePattern(template, output: expansion))
+        XCTAssertEqual(pattern.expand("Schedule a call with Anu Rao on Friday.", caseSensitive: false) { expansion }, "Hi Anu Rao, free Friday? Anu Rao")
+        XCTAssertNil(pattern.expand("Don't schedule a call with Anu on Friday", caseSensitive: false) { expansion })
+        XCTAssertNil(pattern.expand("schedule a call with {clipboard} on Friday", caseSensitive: false) { expansion })
+        XCTAssertNil(KiviPhrasePattern("meet [name] [day]", output: expansion))
+        XCTAssertNil(KiviPhrasePattern(template, output: "[day]"))
+        let directory = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(directory) }
+        let service = SnippetService(appSupportDirectory: directory)
+        service.addSnippet(trigger: template, replacement: expansion)
+        let phrase = "Schedule a call with Anu on Monday"
+        XCTAssertEqual(service.previewPhrase(trigger: template, replacement: expansion, text: phrase), "Hi Anu, free Monday? Anu")
+        XCTAssertEqual(service.snippets.first?.usageCount, 0)
+        XCTAssertEqual(service.applySnippets(to: phrase), "Hi Anu, free Monday? Anu")
+        XCTAssertEqual(service.snippets.first?.usageCount, 1)
+    }
+
+    func testSpokenCorrectionFormsStayScoped() throws {
+        XCTAssertEqual(try KiviExactEdit.apply("the second Rahul should be Rohit", to: "Rahul and Rahul"), "Rahul and Rohit")
+        XCTAssertEqual(try KiviExactEdit.apply("It's fifteen, not fifty.", to: "Only fifty."), "Only fifteen.")
+        XCTAssertEqual(try KiviExactEdit.apply("Keep API uppercase.", to: "an api"), "an API")
+        XCTAssertEqual(try KiviExactEdit.apply("Spell Shreya S R I Y A", to: "Hi Shreya"), "Hi Sriya")
+        XCTAssertEqual(try KiviExactEdit.apply("remove the last sentence", to: "Keep this. Remove this."), "Keep this.")
+        XCTAssertThrowsError(try KiviExactEdit.apply("remove the last sentence", to: "Only one."))
+        XCTAssertThrowsError(try KiviExactEdit.apply("change the third Lee to Li", to: "Lee or Lee"))
+    }
+}
+
+extension IntentExperimentsTests {
+    func testRepeatSuggestionsRequireThreeEligibleMessagesAndRespectSavedPhrases() {
+        let line = "Can you send the project brief when you get a chance?"
+        XCTAssertNil(KiviPhrasePattern.repeated([line,line], excluding: []))
+        XCTAssertEqual(KiviPhrasePattern.repeated([line,line,line], excluding: [])?.count, 3)
+        XCTAssertNil(KiviPhrasePattern.repeated([line,line,line], excluding: [line]))
+        XCTAssertNil(KiviPhrasePattern.repeated(Array(repeating: line + " 555", count: 4), excluding: []))
+    }
+
+    func testPracticeRendersInBothAppearances() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("KiviPractice-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        print("Kivi synthetic practice previews: " + folder.path)
+        let welcome = WelcomePreview().environmentObject(AppModel.shared)
+        let data = try XCTUnwrap(KiviGallerySnapshot.png(welcome, dark: false, size: CGSize(width: 820, height: 700), scale: 1))
+        try data.write(to: folder.appendingPathComponent("practice.png"))
+    }
+}
+
+final class KiviOpenAICleanupTests: XCTestCase {
+    func testOnlyOptedInLocalOrdinaryDictation() {
+        for mode in [nil, "off", "remove", "none", "on", "groq", "gemini", "unknown"] as [String?] {
+            for flags in 0..<16 {
+                let eligible = KiviOpenAICleanup.eligible(mode: mode, startedEnabled: flags & 1 != 0,
+                    local: flags & 2 != 0, privateTake: flags & 4 != 0, literal: flags & 8 != 0)
+                XCTAssertEqual(eligible, ["on", "groq", "gemini"].contains(mode ?? "") && flags == 3)
+            }
+        }
+    }
+
+    func testRequestIsPinnedAndContainsOnlyTranscriptAndInstructions() throws {
+        let request = try KiviOpenAICleanup.request("um hello", key: "synthetic-fixture")
+        XCTAssertEqual(request.url?.absoluteString, "https://api.openai.com/v1/chat/completions")
+        XCTAssertEqual(request.timeoutInterval, 4)
+        let data = try XCTUnwrap(request.httpBody)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(body["model"] as? String, "gpt-6-luna")
+        XCTAssertEqual(body["store"] as? Bool, false)
+        XCTAssertEqual(body["reasoning_effort"] as? String, "none")
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("synthetic-fixture"))
+        let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages.last, ["role": "user", "content": "um hello"])
+        XCTAssertThrowsError(try KiviOpenAICleanup.request(String(repeating: "a", count: 4001), key: "fixture"))
+    }
+
+    func testChecksCleanupBeforeInsertion() throws {
+        func decode(_ result: String, finish: String = "stop") throws -> String {
+            let content = try JSONEncoder().encode(["text": result])
+            let reply = try JSONSerialization.data(withJSONObject: ["choices": [
+                ["finish_reason": finish, "message": ["content": String(decoding: content, as: UTF8.self)]] as [String: Any]
+            ]])
+            return try KiviOpenAICleanup.checked(reply, raw: "I I um will not pay 42 on Monday actually Tuesday")
+        }
+        XCTAssertEqual(try decode("I will not pay 42 on Tuesday."), "I will not pay 42 on Tuesday.")
+        for bad in ["", "I will pay 42 on Tuesday.", "I will not pay on Tuesday.", "I will not pay 42 on Wednesday.", "Tuesday I will not pay 42."] {
+            XCTAssertThrowsError(try decode(bad))
+        }
+        XCTAssertThrowsError(try decode("I will not pay 42 on Tuesday.", finish: "length"))
+        XCTAssertThrowsError(try KiviOpenAICleanup.checked(Data(), raw: "hello"))
+    }
+}
+
+extension KiviOpenAICleanupTests {
+    func testEachModeUsesOnlyItsOwnEndpointAndKeepsCredentialsOutOfInspection() throws {
+        let cases: [(CleanupProvider, String)] = [
+            (.openAI, "api.openai.com"), (.groq, "api.groq.com"), (.gemini, "generativelanguage.googleapis.com")
+        ]
+        let sample = "I I um need the notes."
+        for (provider, host) in cases {
+            let request = try provider.request(sample, key: "test-secret")
+            XCTAssertEqual(request.url?.host, host)
+            XCTAssertEqual(request.url?.scheme, "https")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), provider == .gemini ? nil : "Bearer test-secret")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-goog-api-key"), provider == .gemini ? "test-secret" : nil)
+            let body = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
+            XCTAssertTrue(body.contains(sample))
+            XCTAssertTrue(body.contains("stammers"))
+            XCTAssertFalse(body.contains("test-secret"))
+            XCTAssertThrowsError(try provider.request("", key: "test-secret"))
+            XCTAssertThrowsError(try provider.request(String(repeating: "a", count: 4001), key: "test-secret"))
+        }
+    }
+
+    func testComparableCleanupAndSafetyAcrossAllModes() throws {
+        for provider in [CleanupProvider.openAI, .groq, .gemini] {
+            func response(_ output: String) throws -> Data {
+                let json = String(decoding: try JSONEncoder().encode(["text": output]), as: UTF8.self)
+                if provider == .gemini {
+                    return try JSONSerialization.data(withJSONObject: ["candidates": [
+                        ["finishReason": "STOP", "content": ["parts": [["text": json]]]] as [String: Any]
+                    ]])
+                }
+                return try JSONSerialization.data(withJSONObject: ["choices": [
+                    ["finish_reason": "stop", "message": ["content": json]] as [String: Any]
+                ]])
+            }
+            let input = "I I um will not send 45"
+            XCTAssertEqual(try provider.decode(response("I will not send 45."), raw: input), "I will not send 45.")
+            XCTAssertThrowsError(try provider.decode(response("I will send 45."), raw: input))
+            XCTAssertThrowsError(try provider.decode(response("I will not send."), raw: input))
+        }
+    }
+
+    @MainActor func testComparisonIsOneShotAndClearingInvalidatesPendingWork() throws {
+        let inspector = CleanupInspection()
+        let report = CleanupInspection.Report(provider: .groq, before: "um hi", body: nil,
+            reply: "Hi", result: "Hi", outcome: "Changed")
+        XCTAssertNil(inspector.ticket)
+        inspector.arm()
+        let first = try XCTUnwrap(inspector.ticket)
+        inspector.clear()
+        inspector.finish(first, report: report)
+        XCTAssertNil(inspector.report)
+        inspector.arm()
+        let second = try XCTUnwrap(inspector.ticket)
+        inspector.finish(first, report: report)
+        XCTAssertNil(inspector.report)
+        inspector.finish(second, report: report)
+        XCTAssertNil(inspector.ticket)
+        XCTAssertEqual(inspector.report?.before, "um hi")
+        XCTAssertEqual(inspector.report?.reply, "Hi")
+        inspector.clear()
+        XCTAssertNil(inspector.report)
+    }
+
+    @MainActor func testWritingChoicesRenderWithIsolatedPreferences() throws {
+        let model = AppModel.shared
+        let original = model.settingsSection
+        let suite = "cleanup-render-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { model.settingsSection = original; defaults.removePersistentDomain(forName: suite) }
+        model.settingsSection = "writing"
+        for mode in ["none", "on", "groq", "gemini"] {
+            defaults.set(mode, forKey: KiviOpenAICleanup.modeKey)
+            let view = SettingsPage().environmentObject(model).defaultAppStorage(defaults)
+                .environment(\.kiviReduceMotion, true).background(KiviTheme.background)
+            let data = try XCTUnwrap(KiviGallerySnapshot.png(view, dark: mode != "groq", size: CGSize(width: 970, height: 650), scale: 1))
+            XCTAssertGreaterThan(data.count, 1000)
+            try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("kivi-cleanup-\(mode).png"))
+        }
+    }
+}
+
+extension KiviOpenAICleanupTests {
+    @MainActor func testComparisonRendersBeforeAndAfterWithoutUsingSavedKeys() throws {
+        let suite = "comparison-render-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let inspector = CleanupInspection()
+        defer { inspector.clear(); defaults.removePersistentDomain(forName: suite) }
+        defaults.set("on", forKey: KiviOpenAICleanup.modeKey)
+        defaults.set(true, forKey: UserDefaultsKeys.historyEnabled)
+        let sample = "I I um need the notes."
+        let body = try CleanupProvider.openAI.request(sample, key: "fixture").httpBody
+        for step in ["empty", "waiting", "reply", "request", "cleared"] {
+            if step == "waiting" { inspector.arm() }
+            if step == "reply" {
+                inspector.finish(try XCTUnwrap(inspector.ticket), report: .init(provider: .openAI,
+                    before: sample, body: body, reply: "I need the notes.", result: "I need the notes.", outcome: "Cleanup applied"))
+            }
+            if step == "cleared" { inspector.clear() }
+            let view = CleanupInspector(inspection: inspector, expanded: true, showBody: step == "request")
+                .defaultAppStorage(defaults).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
+                .frame(width: 580).padding(16).background(KiviTheme.background)
+            let data = try XCTUnwrap(KiviGallerySnapshot.png(view, dark: step != "request", scale: 1))
+            XCTAssertGreaterThan(data.count, 1000)
+            try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("kivi-cleanup-\(step).png"))
+        }
     }
 }

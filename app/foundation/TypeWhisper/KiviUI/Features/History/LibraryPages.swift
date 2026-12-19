@@ -128,56 +128,188 @@ private struct KiviSearchFocusBoundary: NSViewRepresentable {
     }
 }
 
+private struct SelectableTake: NSViewRepresentable {
+    let text: String
+    @Binding var selection: String
+    final class Delegate: NSObject, NSTextViewDelegate {
+        var update: (String) -> Void = { _ in }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView, view.selectedRange().length > 0 else { return }
+            update((view.string as NSString).substring(with: view.selectedRange()))
+        }
+    }
+    func makeCoordinator() -> Delegate { Delegate() }
+    func makeNSView(context: Context) -> NSTextView {
+        let v = NSTextView()
+        v.isEditable = false
+        v.isSelectable = true
+        v.drawsBackground = false
+        v.textContainer?.lineFragmentPadding = 0
+        v.textContainer?.widthTracksTextView = true
+        v.delegate = context.coordinator
+        return v
+    }
+    func updateNSView(_ v: NSTextView, context: Context) {
+        context.coordinator.update = { selection = $0 }
+        if v.string != text {
+            v.string = text
+            v.font = NSFont(name: "Matter-Regular", size: 18) ?? .systemFont(ofSize: 18)
+        }
+        v.textColor = NSColor(KiviTheme.ink)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, let box = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
+        box.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: box)
+        return CGSize(width: width, height: ceil(layout.usedRect(for: box).height) + 6)
+    }
+}
+
 struct TakeDetail: View {
     @EnvironmentObject var model: AppModel
     var take: Take
     @State private var showSource = false
+    @State private var confirmEditor = false
+    @ObservedObject private var editor = IntentSelectionEditor.shared
+    private func editTake() {
+        guard !editor.inputLocked || editor.applied else { return }
+        editor.openTyped()
+        editor.source = selection.isEmpty ? take.text : selection
+        confirmEditor = false
+    }
+    @State private var selection = ""
+    @State private var heard = ""
+    @State private var spelling = ""
+    @State private var warning: String?
+    private enum Mode { case read, copy, fix }
+    @State private var mode: Mode = .read
+    @FocusState private var targetFocused: Bool
+    private var draft: Binding<String> {
+        Binding(get: { model.takeCopies[take.id] ?? take.text }, set: { model.takeCopies[take.id] = $0 })
+    }
+    private func close() {
+        if mode == .read { model.selectedTake = nil } else { mode = .read }
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(take.source.lowercased()).font(KiviType.body).foregroundStyle(KiviTheme.muted)
+                AppGlyph(name: take.source, size: 20)
+                Text(take.source).font(KiviType.bodyStrong)
                 Spacer()
-                IconButton(icon: "xmark", label: "close take") { model.selectedTake = nil }
+                IconButton(icon: "xmark", label: mode == .read ? "close take" : "back to take", action: close)
                     .keyboardShortcut(.cancelAction)
-            }.padding(.horizontal, KiviSpace.s32).padding(.vertical, KiviSpace.s20)
+            }.padding(24)
             Rectangle().fill(KiviTheme.line).frame(height: 1)
             ScrollView {
-                VStack(alignment: .leading, spacing: KiviSpace.s12) {
-                    HStack { Text("what kivi wrote").font(KiviType.body).foregroundStyle(KiviTheme.muted); Spacer(); IconButton(icon: "doc.on.doc", label: "copy take") { model.copy(take.text) } }.frame(height: 18)
-                    Text(take.text).font(KiviType.titleRegular).lineSpacing(6).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(take.source.lowercased()) · \(take.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())) · \(take.isSpeech ? "dictate" : "typed")")
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("\(take.date.formatted(.dateTime.month().day().hour().minute())) · \(take.isSpeech ? "dictated" : "typed")")
                         .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
-                    Rectangle().fill(KiviTheme.line).frame(height: 1).padding(.top, KiviSpace.s4)
-                    Button { withAnimation(KiviMotion.out(0.22)) { showSource.toggle() } } label: {
-                        // One chevron that turns, so the disclosure reads as the same control changing state.
-                        HStack(spacing: KiviSpace.s8) { Image(systemName: "chevron.right").font(.system(size: 10)).rotationEffect(.degrees(showSource ? 90 : 0)); Text("source").font(KiviType.body); Spacer() }
-                            .foregroundStyle(KiviTheme.muted).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    if showSource {
-                        VStack(alignment: .leading, spacing: KiviSpace.s12) {
-                            Text("what you said").font(KiviType.body).foregroundStyle(KiviTheme.muted)
-                            Text(take.raw).font(KiviType.callout).lineSpacing(5).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                        }.transition(.opacity.combined(with: .offset(y: -4)))
+                    switch mode {
+                    case .read:
+                        SelectableTake(text: take.text, selection: $selection)
+                        HStack {
+                            if confirmEditor {
+                                Text("Replace the open editor session?").font(KiviType.footnote)
+                                Button("cancel") { confirmEditor = false }.buttonStyle(KiviButton(.quiet))
+                                Button("replace") { editTake() }.buttonStyle(KiviButton())
+                            } else {
+                                Button(selection.isEmpty ? "revise this take" : "revise selection") {
+                                    if !editor.source.isEmpty || !editor.result.isEmpty { confirmEditor = true }
+                                    else { editTake() }
+                                }.buttonStyle(KiviButton(.quiet, size: .small))
+                            }
+                        }.disabled(editor.busy || editor.listening)
+                        if !take.raw.isEmpty && take.raw != take.text {
+                            Button { showSource.toggle() } label: {
+                                Label("compare original", systemImage: showSource ? "chevron.down" : "chevron.right")
+                            }.buttonStyle(KiviButton(.quiet, size: .small))
+                            if showSource { Text(take.raw).foregroundStyle(KiviTheme.muted).textSelection(.enabled) }
+                        }
+                    case .copy:
+                        Text("edit a copy").font(KiviType.title)
+                        KiviTextEditor(text: draft, prompt: "your copy").padding(12).frame(height: 240)
+                            .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+                        Text("This draft stays here until you quit Kivi.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                    case .fix:
+                        Text("fix a name").font(KiviType.title)
+                        TextField("what Kivi heard", text: $heard).textFieldStyle(.plain).padding(12).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 10))
+                        Image(systemName: "arrow.down").foregroundStyle(KiviTheme.green)
+                        TextField("always write as", text: $spelling).textFieldStyle(.plain).padding(12).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 10)).focused($targetFocused)
+                        Text(model.saved.literal ? "Corrections are paused in literal mode." : "Applies to future dictation. This take stays as it is.")
+                            .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                        if let warning { Text(warning).foregroundStyle(KiviTheme.danger) }
                     }
-                }.padding(.horizontal, KiviSpace.s32).padding(.top, KiviSpace.s24).padding(.bottom, KiviSpace.s32)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(24)
             }
-            Rectangle().fill(KiviTheme.line).frame(height: 1)
             HStack {
-                Button("continue in kivi") { model.draft = take.text; model.selectedTake = nil; model.page = .record }.buttonStyle(.plain).font(KiviType.body)
-                Spacer()
-                Button("delete") { if model.deleteTake(take.id) { model.selectedTake = nil } }.buttonStyle(.plain).font(KiviType.body)
-            }.padding(.horizontal, KiviSpace.s24).padding(.vertical, KiviSpace.s20)
-        }.background(KiviTheme.background).foregroundStyle(KiviTheme.ink).ignoresSafeArea(.container, edges: .top)
+                if mode == .read {
+                    Button(model.takeCopies[take.id] == nil ? "edit a copy" : "resume copy") { mode = .copy }.buttonStyle(KiviButton())
+                    Button("fix a name") {
+                        heard = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+                        spelling = ""; warning = nil; mode = .fix
+                        targetFocused = !heard.isEmpty
+                    }.buttonStyle(KiviButton()).help("Select a phrase first to fill it in")
+                    Spacer()
+                    IconButton(icon: "doc.on.doc", label: "copy take") { model.copy(take.text) }
+                    IconButton(icon: "trash", label: "move to recently deleted", hoverColor: KiviTheme.danger) {
+                        if model.trash(take) { model.selectedTake = nil }
+                    }
+                } else {
+                    Button("back", action: close).buttonStyle(KiviButton(.quiet))
+                    Spacer()
+                    if mode == .copy {
+                        Button("copy text") { model.copy(draft.wrappedValue) }.buttonStyle(KiviButton(primary: true)).disabled(draft.wrappedValue.isEmpty)
+                    } else {
+                        Button("save to dictionary") {
+                            do {
+                                guard !heard.contains(",") else { warning = "Select one name without commas."; return }
+                                try KiviDictionaryAdapter.saveGroupedWord(written: spelling, misspellings: heard, editing: nil, service: model.services.dictionaryService)
+                                model.refreshTerms(); mode = .read; selection = ""; model.notify("correction saved")
+                            } catch { warning = error.localizedDescription }
+                        }.buttonStyle(KiviButton(primary: true)).disabled(heard.isEmpty || spelling.isEmpty)
+                    }
+                }
+            }.padding(20)
+        }.font(KiviType.body).background(KiviTheme.background).foregroundStyle(KiviTheme.ink)
             .overlay(alignment: .leading) { Rectangle().fill(KiviTheme.line).frame(width: 1) }
     }
 }
 
+private struct LibrarySearch: View {
+    @Binding var query: String
+    var body: some View {
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(KiviTheme.muted)
+            TextField("search", text: $query).textFieldStyle(.plain).font(KiviType.body)
+            if !query.isEmpty { IconButton(icon: "xmark", label: "clear search") { query = "" } }
+        }.padding(.horizontal, 14).frame(height: 42).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+struct LibraryExample: View {
+    let before: String
+    let after: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 20) {
+                Text(before).foregroundStyle(KiviTheme.muted)
+                Image(systemName: "arrow.right").foregroundStyle(KiviTheme.green)
+                Text(after).multilineTextAlignment(.leading)
+                Spacer()
+                Text("try example").font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.green)
+            }.font(KiviType.callout).padding(24).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 16))
+        }.buttonStyle(.plain)
+    }
+}
 
 struct DictionaryPage: View {
     @State private var showImport = false
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @State private var query = ""
     @State private var showForm = false
+    @State private var termDrafts: [UUID?: (String, String, Bool)] = [:]
     @State private var misspelling = ""
     @State private var correctMisspelling = false
     @State private var formError: String?
@@ -191,7 +323,7 @@ struct DictionaryPage: View {
     /// The word just saved, tinted briefly where it lands in the list.
     @State private var justSaved: String?
     var body: some View {
-        let terms = visibleTerms
+        let terms = visibleTerms.filter { query.isEmpty || $0.heard.localizedCaseInsensitiveContains(query) || $0.written.localizedCaseInsensitiveContains(query) }
         ScrollView {
             PageContent {
                 VStack(alignment: .leading, spacing: KiviSpace.s24) {
@@ -206,6 +338,15 @@ struct DictionaryPage: View {
                         }.buttonStyle(KiviButton(primary: true))
                             .kiviReportCenter(into: $addButtonCenter)
                     }
+                    if model.saved.literal { Text("Corrections paused in literal mode").foregroundStyle(KiviTheme.muted) }
+                    if model.saved.terms.isEmpty {
+                        LibraryExample(before: "key view", after: "Kivi") {
+                            beginNewTerm(); correctMisspelling = true; misspelling = "key view"; written = "Kivi"
+                        }
+                    } else {
+                        LibrarySearch(query: $query)
+                        if terms.isEmpty { Text("no matching spellings").foregroundStyle(KiviTheme.muted) }
+                    }
                     LazyVStack(spacing: 0) {
                         ForEach(terms) { term in
                             KiviHoverRow { hoverState in
@@ -213,19 +354,18 @@ struct DictionaryPage: View {
                                 Button { beginEditing(term) } label: {
                                     HStack(spacing: KiviSpace.s12) {
                                         if term.heard != term.written {
-                                            Text(term.heard).foregroundStyle(KiviTheme.muted)
+                                            Text(term.heard).lineLimit(nil).fixedSize(horizontal: false, vertical: true).foregroundStyle(KiviTheme.muted)
                                             Image(systemName: "arrow.right").font(.system(size: 14)).foregroundStyle(KiviTheme.muted)
                                         }
                                         Text(term.written)
                                     }
-                                    .font(KiviType.titleRegular).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                    .font(KiviType.callout).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                     .accessibilityElement(children: .ignore)
                                     .accessibilityLabel(term.heard == term.written ? term.written : "\(term.heard) → \(term.written)")
                                 }.buttonStyle(.plain)
                                 HStack(spacing: KiviSpace.s4) {
-                                    IconButton(icon: "pencil", label: "edit \(term.written)") { beginEditing(term) }
                                     IconButton(icon: "trash", label: "remove \(term.written)", hoverColor: KiviTheme.danger) { pendingDeletion = term }
-                                }.opacity(hoverState.wrappedValue ? 1 : 0)
+                                }.foregroundStyle(KiviTheme.muted)
                             }.frame(minHeight: 55).padding(.vertical, KiviSpace.s8).contentShape(Rectangle()).onHover { hoverState.wrappedValue = $0 }
                                 .background {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -238,12 +378,16 @@ struct DictionaryPage: View {
                             }
                         }
                     }.padding(.top, KiviSpace.s6).kiviReveal(1)
+                    if !model.incognito { KiviSessionWordPanel() }
                 }
             }
         }
         .kiviReportFrame(into: $pageFrame)
-        .sheet(isPresented: $showImport) { KiviDictionaryImportView() }
-        .sheet(item: $pendingDeletion) { term in deletionDialog(for: term) }
+        .onChange(of: showForm) { _, open in
+            if !open && (!written.isEmpty || !misspelling.isEmpty) { termDrafts[editID] = (written, misspelling, correctMisspelling) }
+        }
+        .kiviInline(isPresented: $showImport) { KiviDictionaryImportView() }
+        .kiviInline(item: $pendingDeletion) { term in deletionDialog(for: term) }
         .overlay {
             if showForm {
                 libraryFormOverlay(reduceMotion: reduceFormMotion, origin: formOrigin, onDismiss: { showForm = false }) { termForm }
@@ -296,6 +440,14 @@ struct DictionaryPage: View {
                 Spacer()
                 IconButton(icon: "xmark", label: "close") { showForm = false }
             }
+            HStack(spacing: 8) {
+                ForEach([false, true], id: \.self) { fix in
+                    Button { correctMisspelling = fix } label: {
+                        Text(fix ? "fix a mishearing" : "add a spelling").font(KiviType.body).padding(10)
+                    }.buttonStyle(KiviChoiceStyle(selected: correctMisspelling == fix))
+                        .accessibilityAddTraits(correctMisspelling == fix ? .isSelected : [])
+                }
+            }
             HStack(alignment: .bottom, spacing: KiviSpace.s24) {
                 if correctMisspelling {
                     wordField("what kivi hears", prompt: "e.g. Kiwi, KV", text: $misspelling)
@@ -304,12 +456,15 @@ struct DictionaryPage: View {
                 wordField("preferred spelling", prompt: "e.g. Sarvam", text: $written)
                     .focused($wordFocused)
             }.kiviReveal(1)
-            HStack {
-                Text("correct a known mishearing").font(KiviType.callout).accessibilityHidden(true)
-                Spacer()
-                Toggle("correct a known mishearing", isOn: $correctMisspelling)
-                    .labelsHidden().toggleStyle(SettingsSwitchStyle())
-            }.kiviReveal(2)
+            if correctMisspelling, let conflict = visibleTerms.first(where: { term in
+                term.id != editID && term.written != written && term.heard != term.written &&
+                term.heard.components(separatedBy: ", ").contains(where: { $0.caseInsensitiveCompare(misspelling) == .orderedSame })
+            }) {
+                Button("edit existing · " + conflict.heard + " → " + conflict.written) {
+                    termDrafts[editID] = (written, misspelling, correctMisspelling)
+                    beginEditing(conflict)
+                }.buttonStyle(KiviButton(.quiet))
+            }
             if let formError { Text(formError).font(KiviType.footnote).foregroundStyle(KiviTheme.ink) }
             HStack(spacing: KiviSpace.s12) {
                 Spacer()
@@ -336,13 +491,14 @@ struct DictionaryPage: View {
         }.frame(maxWidth: .infinity)
     }
     private func beginNewTerm() {
-        misspelling = ""; written = ""; correctMisspelling = false; formError = nil; editID = nil
+        (written, misspelling, correctMisspelling) = termDrafts[nil] ?? ("", "", false)
+        formError = nil; editID = nil
         formOrigin = kiviAnchor(addButtonCenter, in: pageFrame)
         showForm = true
     }
     private func beginEditing(_ term: LexiconEntry) {
-        written = term.written; misspelling = term.heard == term.written ? "" : term.heard
-        correctMisspelling = term.heard != term.written; editID = term.id; formError = nil; formOrigin = nil; showForm = true
+        (written, misspelling, correctMisspelling) = termDrafts[term.id] ?? (term.written, term.heard == term.written ? "" : term.heard, term.heard != term.written)
+        editID = term.id; formError = nil; formOrigin = nil; showForm = true
     }
     private func saveTerm() {
         guard canSaveTerm else { return }
@@ -350,8 +506,10 @@ struct DictionaryPage: View {
             try KiviDictionaryAdapter.saveGroupedWord(written: written, misspellings: correctMisspelling ? misspelling : nil,
                                                editing: editID, service: model.services.dictionaryService)
             model.refreshTerms()
+            query = ""
             showForm = false
             kiviFlashSaved(written.trimmingCharacters(in: .whitespacesAndNewlines), into: $justSaved)
+            termDrafts[editID] = nil; written = ""; misspelling = ""
             model.notify(editID == nil ? "word added" : "word updated")
         } catch { formError = error.localizedDescription }
     }
@@ -360,7 +518,10 @@ struct DictionaryPage: View {
 struct ShortcutsPage: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @State private var query = ""
     @State private var showForm = false
+    @State private var phraseDrafts: [UUID?: (String, String)] = [:]
+    @State private var rehearsal = ""
     @State private var trigger = ""
     @State private var expansion = ""
     @State private var editID: UUID?
@@ -376,21 +537,32 @@ struct ShortcutsPage: View {
             PageContent {
                 VStack(alignment: .leading, spacing: KiviSpace.s24) {
                     HStack {
-                        PageTitle(title: "shortcuts")
+                        PageTitle(title: "phrases")
                         Spacer()
                         Button { beginNewShortcut() } label: {
-                            Label("add a shortcut", systemImage: "plus")
+                            Label("add phrase", systemImage: "plus")
                         }.buttonStyle(KiviButton(primary: true))
                             .kiviReportCenter(into: $addButtonCenter)
                     }
-                    if model.saved.shortcuts.isEmpty && !showForm {
-                        VStack(spacing: KiviSpace.s24) {
-                            if let bird = KiviTheme.image("onboarding-sitting") { Image(nsImage: bird).resizable().scaledToFit().frame(width: 96, height: 128).opacity(0.32) }
-                            Text("nothing here yet — add your first shortcut.").font(KiviType.body).foregroundStyle(KiviTheme.muted)
-                        }.frame(maxWidth: .infinity).padding(.top, KiviSpace.s24).kiviReveal(1)
+                    if !model.incognito && !model.saved.literal &&
+                        UserDefaults.standard.bool(forKey: TargetAppCorrectionLearningService.localEnabledKey) &&
+                        (UserDefaults.standard.object(forKey: UserDefaultsKeys.historyEnabled) as? Bool ?? true) {
+                        KiviPhraseSuggestion(service: model.services.historyService, saved: model.saved.shortcuts.map(\.expansion)) { repeated in
+                            editID = nil; trigger = ""; expansion = repeated; formOrigin = nil; showForm = true
+                        }
+                    }
+                    if model.saved.literal { Text("Phrases paused in literal mode").foregroundStyle(KiviTheme.muted) }
+                    let matches = model.saved.shortcuts.filter { query.isEmpty || $0.trigger.localizedCaseInsensitiveContains(query) || $0.expansion.localizedCaseInsensitiveContains(query) }
+                    if model.saved.shortcuts.isEmpty {
+                        LibraryExample(before: "my sign-off", after: "Thanks again,\nMira") {
+                            beginNewShortcut(); trigger = "my sign-off"; expansion = "Thanks again,\nMira"
+                        }
+                    } else {
+                        LibrarySearch(query: $query)
+                        if matches.isEmpty { Text("no matching phrases").foregroundStyle(KiviTheme.muted) }
                     }
                     LazyVStack(spacing: 0) {
-                        ForEach(model.saved.shortcuts) { item in
+                        ForEach(matches) { item in
                             KiviHoverRow { hoverState in
                             HStack(spacing: KiviSpace.s16) {
                                 Button { beginEditing(item) } label: {
@@ -398,24 +570,24 @@ struct ShortcutsPage: View {
                                         Text("“\(item.trigger)”").font(KiviType.titleRegular).frame(minWidth: 180, alignment: .leading)
                                         Image(systemName: "arrow.right").font(.system(size: 14)).foregroundStyle(KiviTheme.muted)
                                             .accessibilityHidden(true)
-                                        Text(item.expansion.replacingOccurrences(of: "\n", with: " ")).font(KiviType.body).foregroundStyle(KiviTheme.muted).lineLimit(1)
+                                        Text(item.expansion).font(KiviType.body).foregroundStyle(KiviTheme.muted).lineLimit(2)
                                         Spacer(minLength: 0)
                                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                         .accessibilityElement(children: .ignore)
                                         .accessibilityLabel("when you say \(item.trigger), kivi writes \(item.expansion)")
                                 }.buttonStyle(.plain)
                                 HStack(spacing: KiviSpace.s4) {
-                                    IconButton(icon: "doc.on.doc", label: "copy shortcut") { model.copy(item.expansion) }
-                                    IconButton(icon: "trash", label: "remove shortcut", hoverColor: KiviTheme.danger) { pendingDeletion = item }
-                                }.opacity(hoverState.wrappedValue ? 1 : 0)
-                            }.frame(height: 55).contentShape(Rectangle()).onHover { hoverState.wrappedValue = $0 }
+                                    IconButton(icon: "doc.on.doc", label: "copy phrase") { model.copy(item.expansion) }
+                                    IconButton(icon: "trash", label: "remove phrase", hoverColor: KiviTheme.danger) { pendingDeletion = item }
+                                }.foregroundStyle(KiviTheme.muted)
+                            }.frame(minHeight: 60).contentShape(Rectangle()).onHover { hoverState.wrappedValue = $0 }
                                 .background {
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .fill(KiviTheme.green.opacity(justSaved == item.trigger ? 0.12 : 0))
                                         .padding(.horizontal, -KiviSpace.s8)
                                 }
                             }
-                            if item.id != model.saved.shortcuts.last?.id {
+                            if item.id != matches.last?.id {
                                 Rectangle().fill(KiviTheme.line).frame(height: 1)
                             }
                         }
@@ -424,7 +596,10 @@ struct ShortcutsPage: View {
             }
         }
         .kiviReportFrame(into: $pageFrame)
-        .sheet(item: $pendingDeletion) { item in deletionDialog(for: item) }
+        .onChange(of: showForm) { _, open in
+            if !open && (!trigger.isEmpty || !expansion.isEmpty) { phraseDrafts[editID] = (trigger, expansion) }
+        }
+        .kiviInline(item: $pendingDeletion) { item in deletionDialog(for: item) }
         .overlay {
             if showForm {
                 libraryFormOverlay(reduceMotion: reduceFormMotion, origin: formOrigin, onDismiss: { showForm = false }) { shortcutForm }
@@ -445,7 +620,7 @@ struct ShortcutsPage: View {
                 Spacer()
                 Button("cancel") { pendingDeletion = nil }
                     .buttonStyle(KiviButton(.quiet)).keyboardShortcut(.defaultAction)
-                Button("delete shortcut", role: .destructive) {
+                Button("delete phrase", role: .destructive) {
                     model.saved.shortcuts.removeAll { $0.id == item.id }
                     model.persistShortcuts()
                     pendingDeletion = nil
@@ -463,7 +638,10 @@ struct ShortcutsPage: View {
     private var reduceFormMotion: Bool { model.saved.reduceMotion || systemReduceMotion }
     private var canSave: Bool {
         !trigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        !expansion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && duplicateShortcut == nil && shortcutChanged
+        !expansion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && duplicateShortcut == nil && shortcutChanged && validPattern
+    }
+    private var validPattern: Bool {
+        !KiviPhrasePattern.usesFields(trigger) || KiviPhrasePattern(trigger, output: expansion) != nil
     }
     private var shortcutChanged: Bool {
         guard let editID else { return true }
@@ -471,9 +649,9 @@ struct ShortcutsPage: View {
         return trigger.trimmingCharacters(in: .whitespacesAndNewlines) != original.trigger || expansion != original.expansion
     }
     private var shortcutForm: some View {
-        VStack(alignment: .leading, spacing: KiviSpace.s32) {
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
             HStack {
-                Text(editID == nil ? "add a shortcut" : "edit shortcut").font(KiviTheme.serif(30))
+                Text(editID == nil ? "add phrase" : "edit phrase").font(KiviTheme.serif(30))
                 Spacer()
                 IconButton(icon: "xmark", label: "close") { showForm = false }
             }
@@ -486,36 +664,57 @@ struct ShortcutsPage: View {
             VStack(alignment: .leading, spacing: KiviSpace.s12) {
                 Text("kivi writes").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                 KiviTextEditor(text: $expansion, prompt: "the text to insert when you say this phrase")
-                    .padding(KiviSpace.s12).frame(height: 170)
+                    .padding(KiviSpace.s12).frame(height: 100)
                     .background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.line))
             }.kiviReveal(2)
+            if trigger.isEmpty && expansion.isEmpty {
+                Button("try a phrase with changing details") {
+                    trigger = "schedule a call with [name] on [day]"
+                    expansion = "Hey [name], are you free for a quick call on [day]?"
+                    rehearsal = "Schedule a call with Maya on Friday."
+                }.buttonStyle(KiviButton(.quiet, size: .small))
+            } else if KiviPhrasePattern.usesFields(trigger) {
+                Text(validPattern ? "Say the whole phrase. Each field takes one to four words." : "Start with fixed words. Separate fields with words and include each field in the result.")
+                    .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+            }
+            if !trigger.isEmpty && !expansion.isEmpty {
+                TextField("type your phrase to test it", text: $rehearsal).textFieldStyle(.plain).font(KiviType.body)
+                    .padding(10).background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 8))
+                if !rehearsal.isEmpty {
+                    let result = model.services.snippetService.previewPhrase(trigger: trigger, replacement: expansion, text: rehearsal)
+                    Text(result == rehearsal ? "try typing the words from “when i say”" : result).font(KiviType.body).foregroundStyle(KiviTheme.green).lineLimit(3)
+                }
+            }
             if let duplicate = duplicateShortcut {
                 VStack(alignment: .leading, spacing: KiviSpace.s8) {
-                    Text("a shortcut already uses this phrase.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
-                    Button("edit existing shortcut") { beginEditing(duplicate) }.buttonStyle(KiviButton())
+                    Text("you already use this phrase.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                    Button("edit existing · " + duplicate.expansion) {
+                        phraseDrafts[editID] = (trigger, expansion)
+                        beginEditing(duplicate)
+                    }.buttonStyle(KiviButton(.quiet, size: .small)).lineLimit(2)
                 }
             }
             HStack(spacing: KiviSpace.s12) {
                 Spacer()
                 Button("cancel") { showForm = false }.buttonStyle(KiviButton(.quiet)).keyboardShortcut(.cancelAction)
-                Button(editID == nil ? "add shortcut" : "save changes") { saveShortcut() }
+                Button(editID == nil ? "save phrase" : "save changes") { saveShortcut() }
                     .buttonStyle(KiviButton(primary: true)).disabled(!canSave)
                     .keyboardShortcut(.return, modifiers: .command)
             }.kiviReveal(3)
         }
-        .padding(KiviSpace.s32).frame(width: 560).foregroundStyle(KiviTheme.ink)
+        .padding(KiviSpace.s24).frame(width: 560).foregroundStyle(KiviTheme.ink)
         .background(KiviTheme.panel)
-        .onAppear { triggerFocused = true }
+        .onAppear { rehearsal = ""; triggerFocused = true }
         .onExitCommand { showForm = false }
     }
     private func beginNewShortcut() {
-        trigger = ""; expansion = ""; editID = nil
+        (trigger, expansion) = phraseDrafts[nil] ?? ("", ""); editID = nil
         formOrigin = kiviAnchor(addButtonCenter, in: pageFrame)
         showForm = true
     }
     private func beginEditing(_ item: ExpansionEntry) {
-        trigger = item.trigger; expansion = item.expansion; editID = item.id; formOrigin = nil; showForm = true
+        (trigger, expansion) = phraseDrafts[item.id] ?? (item.trigger, item.expansion); editID = item.id; formOrigin = nil; showForm = true
     }
     private func saveShortcut() {
         guard canSave else { return }
@@ -527,7 +726,7 @@ struct ShortcutsPage: View {
         } else {
             model.saved.shortcuts.append(ExpansionEntry(trigger: value, expansion: expansion))
         }
-        if model.persistShortcuts() { showForm = false; kiviFlashSaved(value, into: $justSaved); model.notify("shortcut saved") }
+        if model.persistShortcuts() { phraseDrafts[editID] = nil; showForm = false; trigger = ""; expansion = ""; query = ""; kiviFlashSaved(value, into: $justSaved); model.notify("shortcut saved") }
     }
 }
 
@@ -582,3 +781,24 @@ struct KiviHoverRow<Content: View>: View {
     }
 }
 
+
+private struct KiviPhraseSuggestion: View {
+    @ObservedObject var service: HistoryService
+    let saved: [String]
+    let use: (String) -> Void
+    @State private var revealed = false
+    var body: some View {
+        let recent = service.recentRecords.filter { $0.engineUsed != "typed" }.map(\.finalText)
+        if let match = KiviPhrasePattern.repeated(recent, excluding: saved) {
+            VStack(alignment: .leading, spacing: KiviSpace.s8) {
+                Button(revealed ? "hide repeated phrase" : "review a phrase you dictated \(match.count) times") {
+                    revealed.toggle()
+                }.buttonStyle(KiviButton(.quiet, size: .small))
+                if revealed {
+                    Text(match.text).font(KiviType.body)
+                    Button("choose what to say") { use(match.text) }.buttonStyle(KiviButton())
+                }
+            }.onChange(of: match.text) { _, _ in revealed = false }
+        }
+    }
+}

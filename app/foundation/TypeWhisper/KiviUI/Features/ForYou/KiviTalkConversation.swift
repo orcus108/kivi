@@ -24,7 +24,28 @@ import Combine
         }
     }
 
-    static let defaultSample = "okay so I think we should launch Friday no sorry Monday and keep it small"
+    static let defaultSample = "yeah I think we should ship it Monday"
+    private static let codingSamples = [
+        "fix the login bug where the page goes blank after sign in keep the existing API and add a regression test",
+        "can you refactor the search function split out the filtering logic keep the results in the same order and run the tests",
+        "add a retry button when the upload fails keep the selected file and disable the button while uploading"
+    ]
+
+    private static func examples(mode: String, instructions: String) -> [String] {
+        if ["coding", "code", "programming", "software", "developer", "debug", "technical prompt"].contains(where: instructions.lowercased().contains) {
+            return codingSamples
+        }
+        return [contrastingExample(for: mode) ?? defaultSample,
+                "hey can you check the invoice send me the total and let me know if anything is missing",
+                "so what I wanted to ask was could we move the review to Tuesday and share the notes before lunch"]
+    }
+
+    private var isBuiltInSample: Bool {
+        let mode = archivedPreference?.mode ?? ""
+        return Self.codingSamples.contains(sample) || sample == Self.defaultSample || sample == Self.contrastingExample(for: mode)
+            || Self.examples(mode: mode, instructions: archivedPreference?.instructions ?? "").contains(sample)
+    }
+
     @Published private(set) var previewError: String?
     @Published var sample = KiviTalkConversation.defaultSample { didSet { if sample != oldValue { previews = [:]; previewedSample = nil }; saveChat() } }
     @Published private(set) var undoReceipt: KiviTalkUndo?
@@ -47,7 +68,7 @@ import Combine
     private var didLoadHistory = false
     private var operation: Task<Void, Never>?
     private var operationID: UUID?
-    private var requestingReply = false
+    private(set) var requestingReply = false
     private var previewWhenIdle = false
     private var captureID: UUID?
     private weak var captureVM: DictationViewModel?
@@ -210,8 +231,104 @@ import Combine
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy, !listening, !transcribing else { return }
         guard draft.count <= 2000 else { error = "Keep your request under 2,000 characters."; return }
+        if let response = previewResponse(to: text) {
+            draft = ""; error = nil; notice = nil; failedRequest = nil
+            recordLocalExchange([("user", text), ("assistant", response)])
+            return
+        }
         messages.append(.init(role: "user", text: text)); draft = ""
         requestReply()
+    }
+
+    var unchangedPreview: Bool {
+        guard let proposal, previewedSample == sample else { return false }
+        return proposal.apps.allSatisfy { previews[$0] == sample.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    var keepsWords: Bool {
+        guard let proposal else { return false }
+        let rule = proposal.instructions.lowercased()
+        return ["preserve my wording", "keep my wording", "keep my exact words", "preserve the original wording",
+                "do not alter any words", "preserve all words", "keep the original wording", "preserve my exact words"]
+            .contains(where: { rule.contains($0) })
+    }
+
+    var previewIntroduction: String {
+        if previewError != nil { return "Let’s try another example." }
+        if keepsWords { return "I’d keep the wording just as you said it." }
+        switch archivedPreference?.mode {
+        case "casual": return "I’d make it sound a little more relaxed."
+        case "concise", "minimal": return "I’d trim it down to the essentials."
+        case "formal", "professional": return "I’d give it a more polished tone."
+        default: return "How does this sound?"
+        }
+    }
+
+    // Only describe the transformation. Neither side of the example goes to the planner.
+    private var previewEffect: String {
+        guard proposalIsCurrent, previewedSample == sample, !previews.isEmpty else { return "unavailable" }
+        if unchangedPreview { return "unchanged" }
+        let source = sample.trimmingCharacters(in: .whitespacesAndNewlines)
+        let results = previews.values
+        if results.allSatisfy({ $0.lowercased() == source.lowercased() }) { return "capitalization only" }
+        func words(_ text: String) -> [Substring] {
+            text.lowercased().split { !$0.isLetter && !$0.isNumber }
+        }
+        if results.allSatisfy({ words($0) == words(source) }) { return "formatting only" }
+        return "wording changed"
+    }
+
+    private var advice: String {
+        guard proposalIsCurrent else { return "I’d refresh it first. Your writing settings have changed." }
+        guard canApply else { return "I’d wait for a working preview before saving this." }
+        if keepsWords {
+            let useCase = proposal?.apps.allSatisfy { ["Claude", "ChatGPT"].contains($0) } == true ? "precise prompts" : "carefully worded messages"
+            switch previewEffect {
+            case "capitalization only": return "I’d save it for \(useCase). It kept every word and only changed the capitalization."
+            case "wording changed": return "I’d skip it. The preview changed words you asked me to keep."
+            case "unchanged": return "I’d try a messier sentence first. This one stayed the same, so we haven’t seen what the rule prevents."
+            default: return "I’d save it if you want to keep your phrasing. Only the formatting changed here."
+            }
+        }
+        if unchangedPreview { return "I’d try another sentence first. This example doesn’t show a difference." }
+        switch archivedPreference?.mode {
+        case "casual": return "I’d save it for everyday messages. I’d skip it if you also write formal updates here."
+        case "concise", "minimal": return "I’d save it for quick updates. For detailed instructions, I’d check that it keeps every step first."
+        default: return "I’d try a sentence you actually use first. Save it if you’d want that edit every time in this app."
+        }
+    }
+
+    // Never send a local example or infer consent to change a setting from chat text.
+    private func previewResponse(to text: String) -> String? {
+        guard let proposal else { return nil }
+        let words = text.lowercased().replacingOccurrences(of: "’", with: "").replacingOccurrences(of: "'", with: "")
+            .split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+        let apps = proposal.apps.joined(separator: " and ")
+        // Keep the shortcut narrow. Questions about alternatives or extra constraints
+        // need the planner, even when they start with "should I".
+        let question = words.replacingOccurrences(of: "do u think i should ", with: "should i ")
+            .replacingOccurrences(of: "do you think i should ", with: "should i ")
+        let asksAdvice = ["save", "add", "keep", "use", "apply", "enable"].contains { verb in
+            ["this", "it", "this rule", "this preference"].contains { target in
+                question == "should i " + verb + " " + target
+            }
+        }
+        if asksAdvice || ["worth it", "is it worth it", "is this worth saving", "what do you think",
+                          "what do u think", "would you recommend this", "is this a good idea"].contains(question) {
+            return advice
+        }
+        if ["yes", "yes please", "save", "save it", "apply it", "looks good", "do it"].contains(words) {
+            return canApply ? "Choose “save to styles” on the preview to keep this for \(apps)." : "Review the preview before saving this for \(apps)."
+        }
+        guard proposalIsCurrent, unchangedPreview else { return nil }
+        let asksWhy = words == "why" || words == "how come" || words.contains("didnt change")
+            || words.contains("no change") || words.contains("nothing changed") || words.contains("still the same")
+            || (words.hasPrefix("why ") && ["same", "change", "identical", "different"].contains(where: words.contains))
+        guard asksWhy, !["instead", "make it", "also", "change it to", "try making"].contains(where: { words.contains($0) }) else { return nil }
+        if keepsWords {
+            return "You asked me to keep your words in \(apps), so an unchanged sentence is expected."
+        }
+        return "The rewrite returned the same sentence for \(apps). That doesn’t tell us whether this rule works. Try a different example or tell me what you expected."
     }
 
     func retry() {
@@ -219,13 +336,32 @@ import Combine
         requestReply()
     }
 
+    private var planningMessages: [KiviTalkMessage] {
+        let start = messages.lastIndex { $0.startsNewContext == true } ?? messages.startIndex
+        return messages[start...].filter { $0.localOnly != true }
+    }
+
+    var needsFreshTopic: Bool {
+        canRetry && planningMessages.map(\.planningContent).joined().count > 14000
+    }
+
+    func startFreshTopic() {
+        guard needsFreshTopic, let failedRequest, draft.isEmpty else { return }
+        draft = failedRequest.text
+        messages.removeLast()
+        messages.append(.init(role: "assistant", text: "New topic · earlier messages stay here", localOnly: true, startsNewContext: true))
+        self.failedRequest = nil; error = nil; notice = nil
+        if proposal != nil || archivedPreferenceState == "not saved" { discardProposal() }
+    }
+
     private func requestReply() {
-        error = nil; notice = nil; failedRequest = nil; previewError = nil; previewWhenIdle = false
-        proposal = nil; archivedPreference = nil; saveChat(); previews = [:]; previewedSample = nil
+        error = nil; notice = nil; failedRequest = nil; previewWhenIdle = false
+        // Keep the reviewed candidate until a validated revision replaces it.
+        if proposal == nil && archivedPreferenceState != "not saved" { archivedPreference = nil; previewError = nil; saveChat() }
         requestingReply = true
-        let requestMessages = messages.filter { $0.localOnly != true }
+        let requestMessages = planningMessages
         let id = UUID(); operationID = id; busy = true; status = usesGroq ? "thinking…" : "thinking on your Mac…"
-        let activePlanner: any KiviTalkPlanning = planner ?? (usesGroq ? KiviTalkGroqPlanner() as any KiviTalkPlanning : KiviTalkLocalPlanner() as any KiviTalkPlanning)
+        let activePlanner: any KiviTalkPlanning = planner ?? (usesGroq ? KiviTalkCloudPlanner() as any KiviTalkPlanning : KiviTalkLocalPlanner() as any KiviTalkPlanning)
         operation = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -239,7 +375,11 @@ import Combine
                 guard operationID == id else { return }
                 let baseline = defaults.data(forKey: KiviStyleRouter.key)
                 let globalBaseline = defaults.data(forKey: KiviGlobalRules.key)
-                let context = try KiviTalkChanges.context(defaults: defaults)
+                var context = try KiviTalkChanges.context(defaults: defaults)
+                if let proposal {
+                    let status = !proposalIsCurrent ? "stale" : previewEffect
+                    context += "\nPending preview for " + proposal.apps.joined(separator: ", ") + " is " + status + ". For questions explain this result with ready=false. Only propose a revision if asked. The example stays local."
+                }
                 // Preserve complete conversational context; don't silently drop the original scope.
                 guard requestMessages.map(\.planningContent).joined().count <= 14000 else { throw KiviTalkError.conversationTooLong }
                 let reply = try await activePlanner.reply(messages: requestMessages, context: context)
@@ -248,10 +388,16 @@ import Combine
                 guard defaults.data(forKey: KiviStyleRouter.key) == baseline,
                       defaults.data(forKey: KiviGlobalRules.key) == globalBaseline else { throw KiviTalkError.changed }
                 if reply.ready {
-                    proposal = try KiviTalkChanges.propose(reply, defaults: defaults)
+                    let revision = try KiviTalkChanges.propose(reply, defaults: defaults)
+                    let keepSample = proposal?.apps == revision.apps && !isBuiltInSample
+                    proposal = revision
+                    previews = [:]; previewedSample = nil; previewError = nil
                     archivedPreference = .init(apps: reply.apps, instructions: reply.instructions, mode: reply.mode, state: "not saved")
-                    sample = Self.contrastingExample(for: reply.mode) ?? Self.defaultSample
-                    messages.append(.init(role: "assistant", text: "ooh, easy one. here's what I'd do in \(reply.apps.joined(separator: " and ")) 👇", preference: reply))
+                    if !keepSample {
+                        let request = requestMessages.last(where: { $0.role == "user" })?.text ?? ""
+                        sample = Self.examples(mode: reply.mode, instructions: reply.instructions + " " + request)[0]
+                    }
+                    messages.append(.init(role: "assistant", text: "Here’s a preview for \(reply.apps.joined(separator: " and ")).", preference: reply))
                     previewWhenIdle = true
                 } else { messages.append(.init(role: "assistant", text: reply.message)) }
             } catch is CancellationError {
@@ -279,15 +425,29 @@ import Combine
                 try Task.checkCancellation()
                 guard operationID == id else { return }
                 try KiviTalkChanges.check(proposal, defaults: defaults)
-                var results: [String: String] = [:]
-                for app in proposal.apps {
-                    results[app] = try await KiviStyleRouter.preview(source, app: app, configuration: proposal.configuration, rules: proposal.rules, protectedTerms: terms, client: editor)
-                    try Task.checkCancellation()
+                let demonstrate = isBuiltInSample && !keepsWords
+                let alternatives = Self.codingSamples.contains(source) ? Self.codingSamples
+                    : Self.examples(mode: archivedPreference?.mode ?? "", instructions: proposal.instructions)
+                var candidates = [source]
+                if demonstrate { candidates.append(contentsOf: alternatives.filter { $0 != source }.prefix(2)) }
+                for candidate in candidates {
+                    var results: [String: String] = [:]
+                    for app in proposal.apps {
+                        let output = try await KiviStyleRouter.preview(candidate, app: app, configuration: proposal.configuration, rules: proposal.rules, protectedTerms: terms, client: editor)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        try Task.checkCancellation()
+                        guard operationID == id else { return }
+                        try KiviTalkChanges.check(proposal, defaults: defaults)
+                        guard sample == exactSample else { previewError = "Your words changed. Preview them again."; return }
+                        if demonstrate && output.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression) == candidate { break }
+                        results[app] = output
+                    }
+                    guard results.count == proposal.apps.count else { continue }
+                    if candidate != source { sample = candidate }
+                    previews = results; previewedSample = sample
+                    return
                 }
-                guard operationID == id else { return }
-                try KiviTalkChanges.check(proposal, defaults: defaults)
-                guard sample == exactSample else { previewError = "Your words changed. Preview them again."; return }
-                previews = results; previewedSample = exactSample
+                previewError = "I couldn’t show a difference after three tries. Try your own words or refine the rule."
             } catch is CancellationError {
                 if operationID == id { notice = "stopped the preview. nothing was saved." }
             }
@@ -301,7 +461,7 @@ import Combine
             undoReceipt = try KiviTalkChanges.apply(proposal, defaults: defaults)
             refreshChanges()
             archivedPreference?.state = "saved"; archivedPreference?.changeID = undoReceipt?.changeID
-            messages.append(.init(role: "assistant", text: "saved! your next \(proposal.apps.joined(separator: " and ")) dictation will follow this 🙌"))
+            messages.append(.init(role: "assistant", text: "Saved to Styles for \(proposal.apps.joined(separator: " and "))."))
             self.proposal = nil; previews = [:]; previewedSample = nil; error = nil; notice = nil
             configurationChanged?()
         } catch { self.error = friendlyError(error) }
@@ -320,7 +480,10 @@ import Combine
 
     func discardProposal() {
         if busy { guard proposal != nil, !requestingReply else { return }; stop(); notice = nil }
-        archivedPreference?.state = "discarded"; saveChat(); proposal = nil; previews = [:]; previewedSample = nil; error = nil; notice = nil; previewError = nil
+        let hadCandidate = archivedPreference?.state == "not saved"
+        archivedPreference?.state = "discarded"
+        if hadCandidate { messages.append(.init(role: "assistant", text: "Discarded.", localOnly: true)) }
+        saveChat(); proposal = nil; previews = [:]; previewedSample = nil; error = nil; notice = nil; previewError = nil
     }
 
     func refreshChangesIfNeeded() {

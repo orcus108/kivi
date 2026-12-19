@@ -221,6 +221,20 @@ final class DictationViewModel: ObservableObject {
         case failed
     }
     @Published private(set) var noSpeechRetryState: NoSpeechRetryState = .unavailable
+    private var lastSpeechMiss: Date?
+    private(set) var suggestMicrophoneSettings = false
+
+    var showMicSettings: Bool {
+        suggestMicrophoneSettings && !isInsertionRecoveryFeedback && noSpeechRetryState != .checking
+    }
+
+    func openMicrophoneSettings() {
+        resetDictationState()
+        AppModel.shared.settingsSection = KiviSettingsSection.recording.rawValue
+        AppModel.shared.page = .settings
+        ManagedAppWindowOpener.shared.open(id: "settings")
+    }
+
     var canRetryNoSpeech: Bool { if case .ready = noSpeechRetryState { return true }; return false }
 
     private enum CancelWarningTarget {
@@ -242,7 +256,7 @@ final class DictationViewModel: ObservableObject {
             case .copyReadyText:
                 String(localized: "Copy")
             case .retryNoSpeech:
-                "try again"
+                "Check audio"
             case .openDictationRecovery:
                 String(localized: "Open Recovery")
             case .openSettings:
@@ -1738,6 +1752,11 @@ final class DictationViewModel: ObservableObject {
         startRecording()
     }
 
+    func cancelSelectionInstruction(token: UUID) {
+        guard selectionInstructionToken == token else { return }
+        cancelCurrentOperation()
+    }
+
     func stopSelectionInstruction() {
         guard selectionInstructionToken != nil, state == .recording else { return }
         hotkeyService.cancelDictation()
@@ -1745,8 +1764,23 @@ final class DictationViewModel: ObservableObject {
     }
 
     // Same recording/finalization paths as the existing global hotkeys.
+    private func sessionWords(for provider: String?) -> [String] {
+        guard !hasInstructionCapture, !kiviRecordingWasPrivate, let provider,
+              PluginManager.shared?.loadedTranscriptionPlugin(for: provider)?.manifest.resolvedHosting == .local else { return [] }
+        return KiviSessionWords.shared.active()
+    }
+
+    private var cleanupFallbackAtStart: CleanupProvider?
+    private var cleanupModeAtStart: String?
+    private var cleanupInspection: UUID?
     private var kiviRecordingWasPrivate = false
-    func kiviMarkPrivateSession() { if state == .recording || state == .processing { kiviRecordingWasPrivate = true; audioRecordingService.discardActiveRecoveryRecording() } }
+    func kiviMarkPrivateSession() {
+        CleanupInspection.shared.clear()
+        if state == .recording || state == .processing {
+            kiviRecordingWasPrivate = true
+            audioRecordingService.discardActiveRecoveryRecording()
+        }
+    }
     func kiviToggleRecording() {
         switch state {
         case .recording: hotkeyService.cancelDictation(); stopDictation()
@@ -1769,6 +1803,9 @@ final class DictationViewModel: ObservableObject {
             hotkeyService.cancelDictation()
             return
         }
+        cleanupModeAtStart = UserDefaults.standard.string(forKey: KiviOpenAICleanup.modeKey)
+        cleanupFallbackAtStart = KiviOpenAICleanup.fallback(UserDefaults.standard.string(forKey: KiviOpenAICleanup.fallbackKey))
+        cleanupInspection = CleanupInspection.shared.ticket
         kiviRecordingWasPrivate = !(UserDefaults.standard.object(forKey: UserDefaultsKeys.historyEnabled) as? Bool ?? true)
 
         let startTimestamp = CFAbsoluteTimeGetCurrent()
@@ -1988,6 +2025,7 @@ final class DictationViewModel: ObservableObject {
             stopSelectionInstruction()
             return
         }
+        if isNoSpeechFeedback { resetDictationState() }
         guard state == .processing || state == .inserting else {
             startRecording(
                 forcedWorkflowId: forcedWorkflowId,
@@ -2345,8 +2383,8 @@ final class DictationViewModel: ObservableObject {
             return nil
         }
         let dictionaryProviderId = engineOverrideId ?? providerId
-        let streamPrompt = dictionaryService.getTermsForPrompt(providerId: dictionaryProviderId) ?? ""
-        let dictionaryTermHints = dictionaryService.getTermHints(providerId: dictionaryProviderId)
+        let streamPrompt = dictionaryService.getTermsForPrompt(providerId: dictionaryProviderId, sessionWords: sessionWords(for: dictionaryProviderId)) ?? ""
+        let dictionaryTermHints = dictionaryService.getTermHints(providerId: dictionaryProviderId, sessionWords: sessionWords(for: dictionaryProviderId))
         let languageSelection = effectiveLanguageSelection
         let task = effectiveTask
         let cloudModelOverride = effectiveCloudModelOverride
@@ -2705,8 +2743,8 @@ final class DictationViewModel: ObservableObject {
                 let translationTarget = effectiveTranslationTarget
                 let primaryEngineId = engineOverride ?? modelManager.selectedProviderId
                 let dictionaryProviderId = primaryEngineId
-                let termsPrompt = dictionaryService.getTermsForPrompt(providerId: dictionaryProviderId)
-                let termHints = dictionaryService.getTermHints(providerId: dictionaryProviderId)
+                let termsPrompt = dictionaryService.getTermsForPrompt(providerId: dictionaryProviderId, sessionWords: sessionWords(for: dictionaryProviderId))
+                let termHints = dictionaryService.getTermHints(providerId: dictionaryProviderId, sessionWords: sessionWords(for: dictionaryProviderId))
 
                 let transcription = if let liveSessionResult {
                     FinalTranscriptionOutput(
@@ -2795,30 +2833,46 @@ final class DictationViewModel: ObservableObject {
                     return
                 }
 
+                lastSpeechMiss = nil
                 let ordinaryIntentRoute = self.effectiveActionPluginId == nil && resolvedOutputFormat == nil
                     && translationTarget == nil && self.matchedWorkflow == nil
-                let intentStyle = IntentTextPipeline.style(bundleID: activeApp.bundleId, url: activeApp.url)
+                let cleanupMode = UserDefaults.standard.string(forKey: KiviOpenAICleanup.modeKey)
+                let intentStyle: IntentTextStyle = (cleanupMode == "none" || cleanupModeAtStart == "none") ? .literal : IntentTextPipeline.style(bundleID: activeApp.bundleId, url: activeApp.url)
                 let literalIntentRoute = ordinaryIntentRoute && intentStyle == .literal
                 var cleanupObservation: TextInsertionService.FocusedTextObservation?
                 var cleanupTargetBundle: String?
                 var cleanupAttempted = false
                 var intentSteps: [String] = []
                 var intentCorrectionIDs = Set<UUID>()
+                var habitEvidence: (text: String, ids: [UUID])?
                 if ordinaryIntentRoute {
                     cleanupObservation = textInsertionService.captureFocusedTextObservation()
                     cleanupTargetBundle = textInsertionService.captureActiveApp().bundleId
-                    let processed = try await IntentDictationProcessor.process(text, style: intentStyle, dictionary: dictionaryService)
+                    let privateTake = kiviRecordingWasPrivate || !IntentTextPipeline.enabled(UserDefaultsKeys.historyEnabled)
+                    let hybrid = KiviOpenAICleanup.eligible(
+                        mode: cleanupMode, startedEnabled: cleanupModeAtStart == cleanupMode,
+                        local: PluginManager.shared?.loadedTranscriptionPlugin(for: result.engineUsed)?.manifest.resolvedHosting == .local,
+                        privateTake: privateTake, literal: literalIntentRoute)
+                    let processed = try await IntentDictationProcessor.process(text, style: intentStyle,
+                        dictionary: dictionaryService, useAPI: !privateTake,
+                        provider: hybrid ? CleanupProvider(rawValue: cleanupMode ?? "") : nil,
+                        inspection: hybrid ? cleanupInspection : nil, fallback: cleanupFallbackAtStart,
+                        stillEligible: { !self.kiviRecordingWasPrivate && IntentTextPipeline.enabled(UserDefaultsKeys.historyEnabled)
+                            && IntentTextPipeline.style(bundleID: activeApp.bundleId, url: activeApp.url) != .literal })
                     try Task.checkCancellation()
                     text = processed.text
                     cleanupAttempted = processed.usedAPI
                     intentSteps = processed.steps + ["Style: \(intentStyle.title)"]
                     intentCorrectionIDs = processed.correctionIDs
-                    // No AI rewrite here: Vedant chose instant paste over the ~1 s local-model style pass.
                     if intentStyle != .literal {
+                        if !kiviRecordingWasPrivate {
+                            text = KiviSessionWords.spell(text, terms: KiviSessionWords.shared.active())
+                        }
                         // Habits the person approved from what Kivi noticed in their edits.
                         let habits = KiviEditLearning.apply(text, destination: KiviEditLearning.destination(appName: activeApp.name, url: activeApp.url))
                         if !habits.applied.isEmpty {
                             text = habits.text
+                            habitEvidence = (habits.text, habits.ruleIDs)
                             intentSteps.append("Learned habits: " + habits.applied.map(\.rawValue).joined(separator: ", "))
                         }
                     }
@@ -3087,7 +3141,7 @@ final class DictationViewModel: ObservableObject {
                     }
                     self.pinnedInsertionTarget = nil
                     if !shouldUseNormalInsertion && !didInsertText { needsInsertionRecovery = true }
-                    if needsInsertionRecovery { showLiveFieldRecoveryFeedback(id: transcriptionID, text: text) }
+                    if needsInsertionRecovery { showLiveFieldRecoveryFeedback(id: transcriptionID, text: text, destination: activeApp.name) }
                     else { clearInsertionRecoveryFeedback() }
 
                     if didInsertText {
@@ -3144,6 +3198,7 @@ final class DictationViewModel: ObservableObject {
                     didTransferAccessibilityObservationLease = startTargetAppCorrectionLearningIfNeeded(
                         insertedText: insertedTextForCorrectionTracking,
                         baseline: targetAppCorrectionBaseline,
+                        appliedRuleIDs: habitEvidence.flatMap { $0.text == insertedTextForCorrectionTracking ? $0.ids : nil } ?? [],
                         destination: KiviEditLearning.destination(appName: activeApp.name, url: activeApp.url),
                         contributionContext: TargetAppCorrectionLearningService.isPrivateBuild ? nil : contributionContext,
                         accessibilityObservationLease: accessibilityObservationLease
@@ -3957,8 +4012,8 @@ final class DictationViewModel: ObservableObject {
             previewTask = .transcribe
         }
         streamingHandler.start(
-            streamPrompt: dictionaryService.getTermsForPrompt(providerId: dictionaryProviderId) ?? "",
-            dictionaryTermHints: dictionaryService.getTermHints(providerId: dictionaryProviderId),
+            streamPrompt: dictionaryService.getTermsForPrompt(providerId: dictionaryProviderId, sessionWords: sessionWords(for: dictionaryProviderId)) ?? "",
+            dictionaryTermHints: dictionaryService.getTermHints(providerId: dictionaryProviderId, sessionWords: sessionWords(for: dictionaryProviderId)),
             engineOverrideId: previewEngineOverrideId,
             selectedProviderId: params.providerId,
             languageSelection: params.languageSelection,
@@ -4094,17 +4149,17 @@ final class DictationViewModel: ObservableObject {
         if feedbackRecoveryID == id && isInsertionRecoveryFeedback { resetDictationState() }
     }
 
-    private func showLiveFieldRecoveryFeedback(id: UUID? = nil, text: String? = nil) {
+    private func showLiveFieldRecoveryFeedback(id: UUID? = nil, text: String? = nil, destination: String? = nil, recoveredAudio: Bool = false) {
         feedbackRecoveryID = id
         if let id, let text {
-            pendingInsertionRecovery.add(id: id, text: text)
+            pendingInsertionRecovery.add(id: id, text: text, destination: destination)
             feedbackRecoveryID = id
         }
         showNotchFeedback(
-            message: "your text is ready — " + insertionRecoveryInstruction,
+            message: recoveredAudio ? "Text recovered" : "your text is ready — " + insertionRecoveryInstruction,
             icon: "doc.on.clipboard",
-            duration: 3,
-            action: .copyReadyText
+            duration: recoveredAudio ? 4 : 3,
+            action: .copyReadyText, noSpeech: recoveredAudio
         )
     }
 
@@ -4659,8 +4714,15 @@ final class DictationViewModel: ObservableObject {
         lastTranscribedText = rawText
     }
 
+    private var suggestionMessage: String {
+        suggestMicrophoneSettings ? "Check your microphone" : "Didn’t catch that"
+    }
+
     func showNoSpeechFeedback(recoveryURL: URL?) {
-        showNotchFeedback(message: "no speech recognised", icon: "mic.slash", duration: 3,
+        let now = Date()
+        suggestMicrophoneSettings = lastSpeechMiss.map { now.timeIntervalSince($0) < 60 } ?? false
+        lastSpeechMiss = now
+        showNotchFeedback(message: suggestionMessage, icon: "waveform", duration: 4,
                           action: recoveryURL == nil ? nil : .retryNoSpeech, noSpeech: true)
         noSpeechRetryState = recoveryURL.map(NoSpeechRetryState.ready) ?? .unavailable
     }
@@ -4674,7 +4736,8 @@ final class DictationViewModel: ObservableObject {
         let hints = dictionaryService.getTermHints(providerId: engine)
         let normalize = effectiveNumberNormalizationOverride
         resetDictationState()
-        showNotchFeedback(message: "checking your recording…", icon: "waveform", duration: 3, noSpeech: true)
+        suggestMicrophoneSettings = false
+        showNotchFeedback(message: "Checking audio…", icon: "waveform", duration: 3, noSpeech: true)
         noSpeechRetryState = .checking
         indicatorFeedbackLifetime.cancel() // Work owns the lifetime; no timeout can cancel the retry.
         transcriptionTask = Task { @MainActor [weak self] in
@@ -4690,8 +4753,8 @@ final class DictationViewModel: ObservableObject {
                 try Task.checkCancellation()
                 let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty {
-                    showNotchFeedback(message: "no speech found — please record again", icon: "mic.slash",
-                                      duration: 2, noSpeech: true)
+                    showNotchFeedback(message: "Couldn’t hear anything. Record again.", icon: "mic.slash",
+                                      duration: 4, noSpeech: true)
                     noSpeechRetryState = .empty
                 } else {
                     let id = UUID()
@@ -4708,12 +4771,13 @@ final class DictationViewModel: ObservableObject {
                     lastTranscribedText = text
                     // Explicit paste avoids inserting into a destination that changed while checking audio.
                     noSpeechRetryState = .unavailable
-                    showLiveFieldRecoveryFeedback(id: id, text: text)
+                    lastSpeechMiss = nil
+                    showLiveFieldRecoveryFeedback(id: id, text: text, recoveredAudio: true)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                showNotchFeedback(message: "couldn’t check your recording — please record again",
-                                  icon: "exclamationmark.circle", duration: 2, noSpeech: true)
+                showNotchFeedback(message: "Couldn’t check audio. Record again.",
+                                  icon: "exclamationmark.circle", duration: 4, noSpeech: true)
                 noSpeechRetryState = .failed
             }
             transcriptionTask = nil
@@ -4763,6 +4827,7 @@ final class DictationViewModel: ObservableObject {
     private func startTargetAppCorrectionLearningIfNeeded(
         insertedText: String,
         baseline: TextInsertionService.FocusedTextObservation?,
+        appliedRuleIDs: [UUID] = [],
         destination: String? = nil,
         contributionContext: CorrectionContributionContext?,
         accessibilityObservationLease: TargetAppAccessibilityObservationLease?
@@ -4798,8 +4863,8 @@ final class DictationViewModel: ObservableObject {
                 baseline: baseline
             )
             // Record the ending even when a newer take cancelled this observation.
-            if TargetAppCorrectionLearningService.isPrivateBuild, shouldLearn, let destination, let ending = result.takeEnding {
-                KiviEditLearning.record(destination: destination, inserted: insertedText, final: result.finalPassage, ending: ending)
+            if TargetAppCorrectionLearningService.isPrivateBuild, shouldLearn, self.shouldTrackTargetAppCorrectionLearning, let destination, let ending = result.takeEnding {
+                KiviEditLearning.record(destination: destination, inserted: insertedText, final: result.finalPassage, ending: ending, appliedRuleIDs: appliedRuleIDs)
             }
             guard !Task.isCancelled else { return }
             self.targetAppCorrectionLearningTask = nil

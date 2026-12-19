@@ -123,13 +123,14 @@ struct AdvancedSettingsView: View {
                         de: "Der Export erstellt ein ZIP-Archiv mit allem, was TypeWhisper auf diesem Mac speichert: Verlauf mit gespeicherten Audioaufnahmen, Wörterbuch, Snippets, Workflows, Profile, Plugin-Daten, Protokolle, alle Einstellungen und eine importierbare Einstellungssicherung. API-Schlüssel, Lizenzaktivierungen, heruntergeladene und importierte Modelle sowie installierte Plugins sind nicht enthalten. Löschen entfernt all diese Daten von diesem Mac, auch API-Schlüssel sowie heruntergeladene und importierte Modelle, und beendet TypeWhisper."
                     ))
                 }
-                .confirmationDialog(
+                .kiviConfirmation(
                     localizedAppText("Delete All Data?", de: "Alle Daten löschen?"),
                     isPresented: $showDeleteAllDataConfirmation
                 ) {
                     Button(localizedAppText("Delete All Data and Quit", de: "Alle Daten löschen und beenden"), role: .destructive) {
                         deleteAllData()
                     }
+                    Button(String(localized: "Cancel"), role: .cancel) {}
                 } message: {
                     Text(localizedAppText(
                         "TypeWhisper deletes its history and audio, dictionary, snippets, workflows, profiles, settings, plugins, downloaded and imported models, API keys and license activation on this Mac, then quits. Imported models are not part of the data export. Data in iCloud, a cloud sync folder, on other devices and recordings saved by the recorder stay untouched. This cannot be undone.",
@@ -228,13 +229,14 @@ struct AdvancedSettingsView: View {
                     } label: {
                         Label(String(localized: "Clear All Memories"), systemImage: "trash")
                     }
-                    .confirmationDialog(
+                    .kiviConfirmation(
                         String(localized: "Clear All Memories?"),
                         isPresented: $showClearMemoryConfirmation
                     ) {
                         Button(String(localized: "Clear All"), role: .destructive) {
                             Task { await memoryService.clearAllMemories() }
                         }
+                        Button(String(localized: "Cancel"), role: .cancel) {}
                     } message: {
                         Text(String(localized: "This will permanently delete all stored memories from all plugins. This cannot be undone."))
                     }
@@ -382,13 +384,14 @@ struct AdvancedSettingsView: View {
                     } label: {
                         Label(String(localized: "Clear Usage Statistics"), systemImage: "trash")
                     }
-                    .confirmationDialog(
+                    .kiviConfirmation(
                         String(localized: "Clear Usage Statistics?"),
                         isPresented: $showClearUsageStatisticsConfirmation
                     ) {
                         Button(String(localized: "Clear Statistics"), role: .destructive) {
                             ServiceContainer.shared.usageStatisticsService.clearUsageStatistics()
                         }
+                        Button(String(localized: "Cancel"), role: .cancel) {}
                     } message: {
                         Text(String(localized: "This will permanently delete aggregate word, app, time-saved, and activity statistics. Transcription history entries are unchanged."))
                     }
@@ -530,27 +533,27 @@ struct AdvancedSettingsView: View {
         .onReceive(pluginManager.$registryRevision) { _ in
             syncSpeechFeedbackAvailability()
         }
-        .alert(localizedAppText("Export Failed", de: "Export fehlgeschlagen"), isPresented: $showDiagnosticsExportError) {
+        .kiviConfirmation(localizedAppText("Export Failed", de: "Export fehlgeschlagen"), isPresented: $showDiagnosticsExportError) {
             Button(String(localized: "OK"), role: .cancel) {}
         } message: {
             Text(diagnosticsExportErrorMessage)
         }
-        .alert(localizedAppText("Backup Failed", de: "Sicherung fehlgeschlagen"), isPresented: $showBackupError) {
+        .kiviConfirmation(localizedAppText("Backup Failed", de: "Sicherung fehlgeschlagen"), isPresented: $showBackupError) {
             Button(String(localized: "OK"), role: .cancel) {}
         } message: {
             Text(backupErrorMessage)
         }
-        .alert(localizedAppText("Import Complete", de: "Import abgeschlossen"), isPresented: $showBackupImportResult) {
+        .kiviConfirmation(localizedAppText("Import Complete", de: "Import abgeschlossen"), isPresented: $showBackupImportResult) {
             Button(String(localized: "OK"), role: .cancel) {}
         } message: {
             Text(backupImportResultMessage)
         }
-        .sheet(item: $exportBackupDraft) { draft in
+        .kiviInline(item: $exportBackupDraft) { draft in
             BackupExportSheet(backup: draft.backup) { categories in
                 performBackupExport(draft.backup, categories: categories)
             }
         }
-        .sheet(isPresented: $showImportSheet) {
+        .kiviInline(isPresented: $showImportSheet) {
             BackupImportSheet { backup, categories in
                 isImportingBackup = true
                 Task {
@@ -846,8 +849,8 @@ struct AdvancedSettingsView: View {
 }
 
 /// Wraps a built `SettingsBackup` snapshot with a stable identity so the
-/// export sheet can be driven by `.sheet(item:)` instead of a separate
-/// `Bool` + optional pair — `.sheet(item:)` never presents until the item is
+/// export sheet can be driven by `.kiviInline(item:)` instead of a separate
+/// `Bool` + optional pair — `.kiviInline(item:)` never presents until the item is
 /// non-nil, which rules out the sheet ever appearing with no content to show.
 private struct ExportBackupDraft: Identifiable {
     let id = UUID()

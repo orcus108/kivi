@@ -398,3 +398,43 @@ enum KiviBenchClock {
                        viewModel.installedApps.map(\.name).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending })
     }
 }
+
+final class KiviPracticeAndRecoveryTests: XCTestCase {
+    @MainActor func testRecoveryUsesFriendlyLabelsEvenForMissingAudioAndErrors() {
+        XCTAssertEqual(DictationRecoveryViewModel.recordingLabel(date: nil, number: nil), "your recording")
+        XCTAssertEqual(DictationRecoveryViewModel.recordingLabel(date: nil, number: 2), "recording 2")
+        let label = DictationRecoveryViewModel.recordingLabel(date: Date(), number: 3)
+        XCTAssertTrue(label.hasPrefix("recording 3 · "))
+        var item = DictationRecoveryViewModel.RecoveryItem(url: URL(fileURLWithPath: "/tmp/private-sample.wav"))
+        XCTAssertNil(item.friendlyError)
+        item.errorMessage = "Cannot read /tmp/private-sample.wav (OSStatus 1234)"
+        XCTAssertFalse(item.friendlyError?.contains("wav") ?? true)
+        XCTAssertFalse(item.friendlyError?.contains("1234") ?? true)
+        item.errorMessage = localizedAppText("No speech recognized", de: "Keine Sprache erkannt")
+        XCTAssertTrue(item.friendlyError?.contains("Listen") == true)
+    }
+
+    func testShorteningKeepsSpecificDetailsAndLeavesConciseTextAlone() {
+        XCTAssertEqual(KiviPracticePreview.shorter("Basically, I finished v2 in order to share it with Priya by 5."),
+                       "I finished v2 to share it with Priya by 5.")
+        XCTAssertEqual(KiviPracticePreview.shorter("Meet at 4 on Friday."), "Meet at 4 on Friday.")
+        XCTAssertEqual(KiviPracticePreview.shorter("I didn’t finish the report."), "I didn’t finish the report.")
+    }
+
+    @MainActor func testOnlyUnfinishedItemsAreSuggestedAndTextComesFirst() {
+        var queue = KiviPendingRecovery()
+        let recent = DictationRecoveryViewModel.RecoveryItem(url: URL(fileURLWithPath: "/tmp/recent-dictation-1.wav"))
+        let failed = DictationRecoveryViewModel.RecoveryItem(url: URL(fileURLWithPath: "/tmp/dictation-recovery-2.wav"))
+        var busy = DictationRecoveryViewModel.RecoveryItem(url: URL(fileURLWithPath: "/tmp/dictation-recovery-3.wav"))
+        busy.state = .transcribing
+        XCTAssertNil(KiviUnfinishedTake.first(in: queue, recordings: []))
+        XCTAssertNil(KiviUnfinishedTake.first(in: queue, recordings: [recent]))
+        XCTAssertNil(KiviUnfinishedTake.first(in: queue, recordings: [recent, busy]))
+        let id = UUID()
+        queue.add(id: id, text: "Keep this", destination: "Notes")
+        XCTAssertEqual(KiviUnfinishedTake.first(in: queue, recordings: [failed]), .text(queue.items[0]))
+        queue.resolve(id)
+        XCTAssertNil(KiviUnfinishedTake.first(in: queue, recordings: [recent]))
+        XCTAssertEqual(KiviUnfinishedTake.first(in: queue, recordings: [recent, busy, failed]), .recording(failed.id))
+    }
+}

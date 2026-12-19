@@ -30,9 +30,14 @@ struct KiviShortcutRow: View {
     }
 
     private func save(_ key: UnifiedHotkey, replacing previous: UnifiedHotkey?) {
-        guard dictation.isHotkeyAssigned(key, excluding: slot) == nil,
+        if let conflict = dictation.isHotkeyAssigned(key, excluding: slot) {
+            let names: [HotkeySlotType: String] = [.kiviEdit: "edit", .hybrid: "Kivi key", .pushToTalk: "hold to dictate", .toggle: "toggle recording", .promptPalette: "prompt palette", .recentTranscriptions: "recent takes", .copyLastTranscription: "copy latest take", .pasteLastTranscription: "paste latest take", .recorderToggle: "audio recorder", .undoLastDictation: "undo last dictation", .restoreRawTranscript: "restore original transcript"]
+            error = "\(HotkeyService.displayName(for: key)) already controls \(names[conflict] ?? conflict.rawValue). Choose another key for \(title)."
+            return
+        }
+        guard
               ServiceContainer.shared.hotkeyService.isHotkeyAssignedToWorkflow(key, excludingWorkflowId: nil) == nil else {
-            error = "that shortcut is already used by another action. choose another key."
+            error = "A workflow already uses this key. Choose another key for \(title)."
             return
         }
         guard !dictation.hotkeys(for: slot).contains(where: { $0 != previous && $0.conflicts(with: key) }) else {

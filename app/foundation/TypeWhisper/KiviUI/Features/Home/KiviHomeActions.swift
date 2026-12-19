@@ -6,49 +6,47 @@ struct KiviPendingRecovery {
     struct Item: Identifiable, Equatable {
         let id: UUID
         let text: String
+        var destination: String? = nil
     }
     private(set) var items: [Item] = []
 
-    mutating func add(id: UUID, text: String) {
+    mutating func add(id: UUID, text: String, destination: String? = nil) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !items.contains(where: { $0.id == id }) else { return }
-        items.append(Item(id: id, text: text))
+        items.append(Item(id: id, text: text, destination: destination))
     }
 
     mutating func resolve(_ id: UUID) { items.removeAll { $0.id == id } }
 }
 
-struct KiviPendingRecoveryBar: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject var dictation: DictationViewModel
+enum KiviUnfinishedTake: Equatable {
+    case text(KiviPendingRecovery.Item)
+    case recording(String)
 
-    var body: some View {
-        if let item = dictation.pendingInsertionRecovery.items.first {
-            HStack(spacing: KiviSpace.s16) {
-                Image(systemName: "doc.on.clipboard").foregroundStyle(KiviTheme.green)
-                VStack(alignment: .leading, spacing: KiviSpace.s4) {
-                    Text(dictation.pendingInsertionRecovery.items.count == 1
-                         ? "your text is ready"
-                         : "\(dictation.pendingInsertionRecovery.items.count) takes ready to copy")
-                        .font(KiviType.bodyStrong)
-                    Text(item.text).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).lineLimit(1)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                Button("copy") {
-                    if dictation.copyPendingInsertionRecovery(item.id) {
-                        model.notify("copied — paste with ⌘V")
-                    } else { model.notify("couldn’t copy — please try again") }
-                }.buttonStyle(KiviButton(primary: true))
-                Button("dismiss") { dictation.dismissPendingInsertionRecovery(item.id) }
-                    .buttonStyle(KiviButton(.quiet))
-                    .help("Dismiss this recovery reminder. Saved history is unchanged.")
-            }
-            .padding(.horizontal, KiviSpace.s20).padding(.vertical, KiviSpace.s12)
-            .foregroundStyle(KiviTheme.ink)
-            .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(KiviTheme.line))
-            .padding(.horizontal, KiviSpace.s16).padding(.bottom, KiviSpace.s12)
-            .accessibilityElement(children: .contain)
-        }
+    static func first(in queue: KiviPendingRecovery, recordings: [DictationRecoveryViewModel.RecoveryItem]) -> Self? {
+        if let item = queue.items.first { return .text(item) }
+        return recordings.first {
+            !$0.isProcessing && !DictationRecoveryAudioStore.isRecentSuccessfulRecording($0.url)
+        }.map { .recording($0.id) }
     }
 }
 
+/// Successful takes are retained for manual retries, never as Home reminders.
+struct KiviRecoveryEntry: View {
+    @ObservedObject var dictation: DictationViewModel
+    @ObservedObject private var recovery = DictationRecoveryViewModel.shared
+
+    var body: some View {
+        if let take = KiviUnfinishedTake.first(in: dictation.pendingInsertionRecovery, recordings: recovery.recoveries) {
+            switch take {
+            case .text:
+                Button("review text") { KiviRecoveryWindow.shared.show() }
+                    .buttonStyle(KiviButton(.quiet, size: .small))
+            case .recording(let id):
+                Button("recover recording") { KiviRecoveryWindow.shared.show(recordingID: id) }
+                    .buttonStyle(KiviButton(.quiet, size: .small))
+                    .disabled(recovery.isProcessing)
+            }
+        }
+    }
+}

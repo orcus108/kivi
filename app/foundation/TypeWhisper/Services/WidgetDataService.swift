@@ -12,6 +12,10 @@ final class WidgetDataService {
         self.historyService = historyService
         self.usageStatisticsService = usageStatisticsService
 
+        // Hosted tests can build snapshots directly. Publishing them would write
+        // synthetic history to a protected app group and trigger macOS consent.
+        guard !AppConstants.isRunningTests else { return }
+
         cancellable = Publishers.CombineLatest(historyService.$recentRecords, usageStatisticsService.$days)
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
             .sink { [weak self] records, _ in

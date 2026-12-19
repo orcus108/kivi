@@ -16,35 +16,22 @@ struct ErrorLogView: View {
             }
         }
         .frame(minWidth: 400, minHeight: 300)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    exportDiagnostics()
-                } label: {
-                    Label(String(localized: "Export Diagnostics"), systemImage: "square.and.arrow.up")
-                }
-            }
-
-            ToolbarItem(placement: .automatic) {
-                Button(role: .destructive) {
-                    showClearConfirmation = true
-                } label: {
-                    Label(String(localized: "Clear All"), systemImage: "trash")
-                }
-                .disabled(errorLogService.entries.isEmpty)
-                .confirmationDialog(
-                    String(localized: "Clear Error Log?"),
-                    isPresented: $showClearConfirmation
-                ) {
-                    Button(String(localized: "Clear All"), role: .destructive) {
-                        errorLogService.clearAll()
-                    }
-                } message: {
-                    Text(String(localized: "This will permanently delete all recorded errors."))
-                }
-            }
+        .safeAreaInset(edge: .top) {
+            HStack {
+                Text("error log").font(KiviTheme.serif(30))
+                Spacer()
+                Button("export diagnostics", action: exportDiagnostics).buttonStyle(KiviButton())
+                Button("clear all") { showClearConfirmation = true }
+                    .buttonStyle(KiviButton(.destructive)).disabled(errorLogService.entries.isEmpty)
+            }.padding(KiviSpace.s24)
         }
-        .alert(String(localized: "Export Failed"), isPresented: exportErrorPresented) {
+        .kiviConfirmation("Clear error log?", isPresented: $showClearConfirmation) {
+            Button("clear all", role: .destructive) { errorLogService.clearAll() }
+            Button("cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes all recorded errors.")
+        }
+        .kiviConfirmation(String(localized: "Export Failed"), isPresented: exportErrorPresented) {
             Button(String(localized: "OK"), role: .cancel) {
                 exportErrorMessage = nil
             }

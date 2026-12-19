@@ -36,13 +36,13 @@ struct KiviTalkComposer: NSViewRepresentable {
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.lineFragmentPadding = 4
         editor.textContainerInset = NSSize(width: 0, height: 4)
-        editor.font = NSFont(name: "Matter-Regular", size: isExample ? 15 : 14) ?? .systemFont(ofSize: isExample ? 15 : 14)
+        editor.font = NSFont(name: "Matter-Regular", size: isExample ? 15 : 16) ?? .systemFont(ofSize: isExample ? 15 : 16)
         editor.textColor = NSColor(KiviTheme.ink)
         editor.insertionPointColor = NSColor(KiviTheme.ink)
-        editor.typingAttributes = [.font: NSFont(name: "Matter-Regular", size: isExample ? 15 : 14) ?? .systemFont(ofSize: isExample ? 15 : 14), .foregroundColor: NSColor(KiviTheme.ink)]
+        editor.typingAttributes = [.font: NSFont(name: "Matter-Regular", size: isExample ? 15 : 16) ?? .systemFont(ofSize: isExample ? 15 : 16), .foregroundColor: NSColor(KiviTheme.ink)]
         editor.delegate = context.coordinator
         editor.setAccessibilityLabel(isExample ? "before: example dictation" : "message to Kivi")
-        editor.setAccessibilityHelp(isExample ? "Type something you might say, then press Return to see the result." : "Press Return to send. Shift-Return starts a new line.")
+        editor.setAccessibilityHelp(isExample ? "Type something you might say, then choose preview." : "Press Return to send. Shift-Return starts a new line.")
         scroll.documentView = editor
         return scroll
     }
@@ -61,7 +61,7 @@ struct KiviTalkComposer: NSViewRepresentable {
         editor.insertionPointColor = NSColor(KiviTheme.ink)
         context.coordinator.updateText(editor)
         if !editor.hasMarkedText() {
-            editor.typingAttributes = [.font: NSFont(name: "Matter-Regular", size: isExample ? 15 : 14) ?? .systemFont(ofSize: isExample ? 15 : 14), .foregroundColor: NSColor(KiviTheme.ink)]
+            editor.typingAttributes = [.font: NSFont(name: "Matter-Regular", size: isExample ? 15 : 16) ?? .systemFont(ofSize: isExample ? 15 : 16), .foregroundColor: NSColor(KiviTheme.ink)]
         }
         editor.needsDisplay = true
         editor.reportHeight()

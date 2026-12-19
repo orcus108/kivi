@@ -168,7 +168,7 @@ struct CalendarMeetingSettingsSection: View {
                 }
             }
         }
-        .alert(
+        .kiviConfirmation(
             String(localized: "calendarMeeting.permission.requestFailedTitle"),
             isPresented: Binding(
                 get: { controller.calendarAccessRequestFailure != nil },

@@ -101,7 +101,7 @@ struct KiviGlobalRulesView: View {
                 }.buttonStyle(.plain).accessibilityLabel("how global rules work")
                     .accessibilityValue(showDetails ? "expanded" : "collapsed")
                     .popover(isPresented: $showDetails, arrowEdge: .top) {
-                        Text("Applied across apps. App instructions take priority. Literal dictation stays untouched. Switch a rule off to pause it without deleting it.")
+                        Text("Across style previews. App instructions take priority.")
                             .font(KiviType.footnote).foregroundStyle(KiviTheme.ink)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(KiviSpace.s16).frame(width: 270, alignment: .leading).background(KiviTheme.panel)

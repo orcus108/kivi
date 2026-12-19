@@ -24,6 +24,7 @@ struct KiviTakeSection: Identifiable, Equatable {
 }
 
 @MainActor final class KiviHistoryStore: ObservableObject {
+    @Published private(set) var hasDeletedItems = false
     @Published private(set) var recent: [Take] = []
     @Published private(set) var summary = KiviHistorySummary()
     @Published private(set) var sections: [KiviTakeSection] = []
@@ -76,13 +77,20 @@ struct KiviTakeSection: Identifiable, Equatable {
     func makeIndependentFeed() -> KiviHistoryStore { KiviHistoryStore(service: service) }
     func activate() {
         visible = true
+        refreshTrashVisibility()
         // Build the search index off the main actor before the first keystroke needs it.
         let index = service.kiviIndex
         Task.detached(priority: .utility) { try? await index.prewarm() }
         if dirty { reload() }
     }
     func deactivate() { visible = false; queryTask?.cancel(); generation += 1; if loading { dirty = true }; loading = false }
-    func recordsChanged() { refreshRecent(); updateSummary(); dirty = true; if visible { reload() } }
+    private func refreshTrashVisibility() {
+        // Keep the restore path available if the presence check fails.
+        let available = (try? service.hasRecentlyDeletedKiviTakes()) ?? true
+        if hasDeletedItems != available { hasDeletedItems = available }
+    }
+
+    func recordsChanged() { if visible { refreshTrashVisibility() }; refreshRecent(); updateSummary(); dirty = true; if visible { reload() } }
     private func refreshRecent() {
         let values = service.recentRecords.prefix(4).map(Take.init)
         if recent != values { recent = values }
@@ -98,10 +106,31 @@ struct KiviTakeSection: Identifiable, Equatable {
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
+    private var previousSearch: String?
+    func scope(to app: String, range: KiviInsightPeriod) {
+        if previousSearch == nil { previousSearch = search }
+        search = ""
+        source = app
+        kind = "speech"
+        period = range.days.map { "last \($0) days" } ?? "all time"
+    }
+    func clearScope() {
+        source = nil
+        kind = "all"
+        period = "all time"
+        search = previousSearch ?? ""
+        previousSearch = nil
+    }
+
     func query(now: Date = Date(), calendar: Calendar = .current) -> HistoryQuery {
         var query = HistoryQuery()
         query.kiviSearch = true; query.searchText = search; query.kiviAppName = source
         query.kiviIsSpeech = kind == "all" ? nil : kind == "speech"
+        if period == "last 7 days" || period == "last 30 days" {
+            let today = calendar.startOfDay(for: now)
+            query.cutoffDate = calendar.date(byAdding: .day, value: period == "last 7 days" ? -6 : -29, to: today)
+            query.endDate = calendar.date(byAdding: .day, value: 1, to: today)
+        }
         let component: Calendar.Component? = period == "today" ? .day : period == "this week" ? .weekOfYear : period == "this month" ? .month : nil
         if let component, let interval = calendar.dateInterval(of: component, for: now) {
             query.cutoffDate = interval.start; query.endDate = interval.end

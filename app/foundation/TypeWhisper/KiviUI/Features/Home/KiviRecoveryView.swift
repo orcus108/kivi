@@ -1,117 +1,226 @@
 import SwiftUI
 import AppKit
 import AVFoundation
+import TypeWhisperPluginSDK
 
 @MainActor final class KiviRecoveryWindow {
     static let shared = KiviRecoveryWindow()
-    private var window: NSWindow?
-    func show() {
-        if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 620), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            panel.title = "Kivi · recording recovery"
-            panel.isReleasedWhenClosed = false
-            panel.contentView = NSHostingView(rootView: KiviRecoveryView())
-            panel.minSize = NSSize(width: 620, height: 480)
-            panel.center()
-            window = panel
+    func show(recordingID: String? = nil) {
+        let recovery = DictationRecoveryViewModel.shared
+        recovery.refreshRecoveries()
+        let unfinished = recovery.recoveries.first { !DictationRecoveryAudioStore.isRecentSuccessfulRecording($0.url) }
+        if let recordingID = recordingID ?? unfinished?.id, !recovery.isProcessing,
+           recovery.recoveries.contains(where: { $0.id == recordingID }) {
+            recovery.selectedRecoveryID = recordingID
         }
-        DictationRecoveryViewModel.shared.refreshRecoveries()
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        KiviNavigation.shared.push(.recovery, "recovery") { KiviRecoveryView() }
     }
 }
 
 struct KiviRecoveryView: View {
     @ObservedObject private var workspace = AppModel.shared
     @ObservedObject private var recovery = DictationRecoveryViewModel.shared
+    @ObservedObject private var dictation = DictationViewModel.shared
+    @State private var showOptions = false
+    @State private var showRecordings = false
+    @State private var showMore = false
+    init() {
+        // An older result must never cover a newly interrupted recording.
+        _showMore = State(initialValue: DictationRecoveryViewModel.shared.hasRecovery ||
+            !DictationViewModel.shared.pendingInsertionRecovery.items.isEmpty)
+    }
+    @State private var copyStatus: String?
     @State private var player: AVAudioPlayer?
     @State private var playbackError: String?
     @State private var pendingDiscard: DictationRecoveryViewModel.RecoveryItem?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: KiviSpace.s24) {
-                Text("pick up where you left off").font(KiviTheme.serif(30))
-                Text("cancelled and interrupted recordings stay here. listen to a take, then recover its words. recovered words appear here for you to copy. history follows your existing settings.")
-                    .font(KiviType.body).foregroundStyle(KiviTheme.muted)
-                if recovery.recoveries.isEmpty {
-                    Label(recovery.isRecoveryStorageDisabled ? "recording recovery is turned off" : "no recordings to recover", systemImage: "waveform")
-                        .font(KiviType.titleRegular).padding(.vertical, KiviSpace.s24)
+                if let text = recovery.recoveredText, !showMore, !recovery.isProcessing {
+                    Text("your words are ready").font(KiviTheme.serif(30))
+                    Button("copy text") {
+                        copyStatus = workspace.copy(text) ? "copied · paste it where you want to use it" : "couldn’t copy · try again"
+                    }.buttonStyle(KiviButton(primary: true))
+                    Text(text).font(KiviType.body).textSelection(.enabled)
+                    Button("back to home") { workspace.page = .record }.buttonStyle(KiviButton())
+                    if recovery.hasRecovery || !dictation.pendingInsertionRecovery.items.isEmpty {
+                        Button("see other recordings and text") { showMore = true; copyStatus = nil }
+                            .buttonStyle(KiviButton(.quiet))
+                    }
                 } else {
-                    KiviRecoveryChoice(title: "recording", selection: $recovery.selectedRecoveryID,
-                                       options: recovery.recoveries.map { ($0.id as String?, $0.fileName) })
-                        .disabled(recovery.isProcessing)
-                    HStack(spacing: KiviSpace.s12) {
-                        Button("listen") { play() }.buttonStyle(KiviButton())
-                        Button("stop playback") { player?.stop() }.buttonStyle(KiviButton())
-                        Spacer()
-                        Button("discard…") { pendingDiscard = recovery.selectedRecovery }.buttonStyle(KiviButton(.quiet))
-                    }.disabled(recovery.isProcessing)
-                    KiviRecoveryChoice(title: "speech engine", selection: $recovery.selectedEngine,
-                                       options: [(nil, "use my current engine")] + recovery.availableEngines
-                                        .filter { recovery.canUseForTranscription($0) }
-                                        .map { ($0.providerId as String?, $0.providerDisplayName) })
-                        .disabled(recovery.isProcessing)
-                    if let engine = recovery.resolvedEngine, engine.transcriptionModels.count > 1 {
-                        KiviRecoveryChoice(title: "model", selection: $recovery.selectedModel,
-                                           options: [(nil, "default model")] + engine.transcriptionModels.map { ($0.id as String?, $0.displayName) })
-                            .disabled(recovery.isProcessing)
+                    if !dictation.pendingInsertionRecovery.items.isEmpty { pendingWords }
+                    if let recording = recovery.selectedRecovery {
+                        recordingControls(recording)
+                    } else if dictation.pendingInsertionRecovery.items.isEmpty {
+                        Text(recovery.isRecoveryStorageDisabled ? "recording recovery is off" : "nothing to recover")
+                            .font(KiviTheme.serif(30))
+                        Button("back to home") { workspace.page = .record }.buttonStyle(KiviButton())
                     }
-                    Text("uses your selected engine and existing language settings. a cloud engine sends this recording to its provider.")
-                        .font(KiviType.caption).foregroundStyle(KiviTheme.muted)
-                    if !recovery.canTranscribe && !recovery.isProcessing {
-                        Text("this engine is not ready. choose a configured engine above, or prepare it in Settings → speech engine.")
-                            .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
-                    }
-                    HStack {
-                        if recovery.isProcessing { ProgressView().controlSize(.small); Text("recovering your words…").font(KiviType.body) }
-                        Spacer()
-                        Button("try transcription again") { player?.stop(); recovery.transcribe() }
-                            .buttonStyle(KiviButton(primary: true)).disabled(!recovery.canTranscribe)
+                    if showMore, recovery.recoveredText != nil, !recovery.isProcessing {
+                        Button("show previous text") { stopPlayback(); showMore = false }.buttonStyle(KiviButton(.quiet))
                     }
                 }
-                if let error = recovery.errorMessage ?? playbackError {
-                    Text(error).font(KiviType.body).foregroundStyle(.red).textSelection(.enabled)
-                }
-                if let text = recovery.recoveredText {
-                    Divider()
-                    Text("recovered words").font(KiviTheme.serif(23))
-                    if let name = recovery.lastSavedRecoveryFileName { Text(name).font(KiviType.caption).foregroundStyle(KiviTheme.muted) }
-                    Text(text).font(KiviType.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    HStack {
-                        Button("copy") { AppModel.shared.copy(text) }.buttonStyle(KiviButton(primary: true))
-                        Button("open takes") {
-                            AppModel.shared.history.search = ""
-                            AppModel.shared.history.source = nil
-                            AppModel.shared.history.period = "all time"
-                            AppModel.shared.history.kind = "all"
-                            AppModel.shared.page = .record
-                            ManagedAppWindowOpener.shared.open(id: "settings")
-                        }.buttonStyle(KiviButton())
-                    }
-                }
-            }.padding(KiviSpace.s32).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(KiviSpace.s32).frame(maxWidth: 840, alignment: .leading).frame(maxWidth: .infinity)
         }.foregroundStyle(KiviTheme.ink).background(KiviTheme.background)
-            .preferredColorScheme(workspace.saved.appearance == "system" ? nil : workspace.saved.appearance == "light" ? .light : .dark)
+            .background(KiviEscapeCapture(enabled: pendingDiscard == nil) {
+                if showRecordings { showRecordings = false }
+                else if showOptions { showOptions = false }
+                else { KiviNavigation.shared.back() }
+            })
+            .safeAreaInset(edge: .bottom) {
+                if let copyStatus {
+                    Text(copyStatus).font(KiviType.bodyStrong).foregroundStyle(KiviTheme.ink)
+                        .padding(KiviSpace.s12).frame(maxWidth: .infinity).background(KiviTheme.panel)
+                }
+            }
+            .task(id: player.map(ObjectIdentifier.init)) {
+                guard let audio = player else { return }
+                while audio.isPlaying {
+                    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                }
+                if player === audio { player = nil }
+            }
             .onAppear { recovery.refreshRecoveries() }
-            .onDisappear { player?.stop() }
-            .onChange(of: recovery.selectedRecoveryID) { _, _ in player?.stop(); playbackError = nil }
-            .sheet(item: $pendingDiscard) { take in
+            .onDisappear { stopPlayback(); copyStatus = nil }
+            .onChange(of: recovery.lastSavedHistoryRecordID) { _, _ in
+                showMore = false
+                showOptions = false
+                copyStatus = nil
+            }
+            .onChange(of: recovery.selectedRecoveryID) { _, _ in stopPlayback(); playbackError = nil; showRecordings = false }
+            .kiviInline(item: $pendingDiscard) { take in
                 VStack(alignment: .leading, spacing: KiviSpace.s20) {
-                    Text("discard this recording?").font(KiviType.display)
-                    Text(take.fileName).font(KiviType.body).textSelection(.enabled)
-                    Text("this removes the saved audio from recovery. it cannot be undone.").font(KiviType.body).foregroundStyle(KiviTheme.muted)
+                    Text("delete this recording?").font(KiviType.display)
+                    Text(recovery.friendlyName(for: take)).font(KiviType.body).textSelection(.enabled)
+                    Text("you won’t be able to get this recording back.").font(KiviType.body).foregroundStyle(KiviTheme.muted)
                     HStack {
                         Button("cancel") { pendingDiscard = nil }.buttonStyle(KiviButton(.quiet)).keyboardShortcut(.cancelAction)
                         Spacer()
-                        Button("discard recording", role: .destructive) { player?.stop(); recovery.discardRecovery(take); pendingDiscard = nil }.buttonStyle(KiviButton())
+                        Button("delete recording", role: .destructive) { stopPlayback(); recovery.discardRecovery(take); pendingDiscard = nil }.buttonStyle(KiviButton(.destructive))
                     }
                 }.padding(KiviSpace.s32).frame(width: 450).foregroundStyle(KiviTheme.ink).background(KiviTheme.panel)
             }
     }
+    @ViewBuilder
+    private func recordingControls(_ recording: DictationRecoveryViewModel.RecoveryItem) -> some View {
+        Text("turn your recording into text").font(KiviTheme.serif(30))
+        HStack {
+            Text(recovery.friendlyName(for: recording)).font(KiviType.titleRegular)
+            Spacer()
+            if recovery.recoveries.count > 1 {
+                Button(showRecordings ? "close list" : "choose another recording") {
+                    stopPlayback()
+                    showRecordings.toggle()
+                }.buttonStyle(KiviButton(.quiet, size: .small)).disabled(recovery.isProcessing)
+            }
+        }
+        if showRecordings && recovery.recoveries.count > 1 {
+            ForEach(recovery.recoveries) { item in
+                Button {
+                    recovery.selectedRecoveryID = item.id
+                    showRecordings = false
+                } label: {
+                    HStack {
+                        Text(recovery.friendlyName(for: item))
+                        Spacer()
+                        if recording.id == item.id { Image(systemName: "checkmark") }
+                    }.frame(maxWidth: .infinity)
+                }.buttonStyle(KiviButton()).accessibilityAddTraits(recording.id == item.id ? .isSelected : [])
+            }
+        } else if recovery.isProcessing {
+            HStack { ProgressView().controlSize(.small); Text("getting your words…") }
+        } else {
+            if let message = playbackError ?? recording.friendlyError {
+                Text(message).font(KiviType.body).foregroundStyle(KiviTheme.ink)
+            }
+            let engine = recovery.resolvedEngine
+            let provider = engine?.providerId
+            let local = provider.flatMap { PluginManager.shared?.loadedTranscriptionPlugin(for: $0)?.manifest.resolvedHosting } == .local
+            if !recovery.canTranscribe || engine == nil {
+                Text("To get the text, choose another service below. You can still listen here.")
+            } else if !local, let engine {
+                Text("This sends your recording to " + engine.providerDisplayName + ". To keep it on this Mac, choose a local service in more options.")
+                    .font(KiviType.body).foregroundStyle(KiviTheme.muted)
+            }
+            HStack(spacing: KiviSpace.s12) {
+                if let engine, let provider, recovery.canTranscribe {
+                    Button(local ? "get text" : "send to " + engine.providerDisplayName) {
+                        stopPlayback()
+                        playbackError = nil
+                        copyStatus = nil
+                        showOptions = false
+                        recovery.transcribe(expectedProvider: provider)
+                    }.buttonStyle(KiviButton(primary: true))
+                }
+                Button(player == nil ? "listen" : "stop listening") {
+                    if player == nil { play() } else { stopPlayback() }
+                }.buttonStyle(KiviButton())
+                Spacer()
+                Button(showOptions ? "fewer options" : "more options") { showOptions.toggle() }
+                    .buttonStyle(KiviButton(.quiet, size: .small))
+            }
+            if showOptions || !recovery.canTranscribe || engine == nil {
+                KiviRecoveryChoice(title: "turn speech into text with", selection: $recovery.selectedEngine,
+                    options: [(nil, "my usual service")] + recovery.availableEngines
+                        .filter { recovery.canUseForTranscription($0) }
+                        .map { ($0.providerId as String?, $0.providerDisplayName) })
+                if let engine, engine.transcriptionModels.count > 1 {
+                    KiviRecoveryChoice(title: "version", selection: $recovery.selectedModel,
+                        options: [(nil, "automatic")] + engine.transcriptionModels.map { ($0.id as String?, $0.displayName) })
+                }
+                if !recovery.canTranscribe {
+                    Button("set up speech recognition") { workspace.openAdvanced("models") }.buttonStyle(KiviButton())
+                }
+                if showOptions {
+                    Button("delete recording…") { stopPlayback(); pendingDiscard = recording }
+                        .buttonStyle(KiviButton(.quiet))
+                }
+            }
+        }
+    }
+
+    private var pendingWords: some View {
+        VStack(alignment: .leading, spacing: KiviSpace.s12) {
+            Text("did these words appear?").font(KiviTheme.serif(23))
+            Text("If the words are missing, copy and paste them before you quit Kivi.")
+                .font(KiviType.body).foregroundStyle(KiviTheme.muted)
+            ForEach(dictation.pendingInsertionRecovery.items) { item in
+                VStack(alignment: .leading, spacing: KiviSpace.s8) {
+                    if let destination = item.destination { Text(destination).font(KiviType.bodyStrong) }
+                    Text(item.text).font(KiviType.callout).textSelection(.enabled)
+                    HStack {
+                        Button("copy text") {
+                            copyStatus = dictation.copyPendingInsertionRecovery(item.id)
+                                ? "copied · check the destination, then paste with ⌘V if needed"
+                                : "couldn’t copy · try again"
+                        }.buttonStyle(KiviButton(primary: true))
+                        Button("already there") {
+                            dictation.dismissPendingInsertionRecovery(item.id)
+                            copyStatus = nil
+                        }.buttonStyle(KiviButton(.quiet))
+                            .help("Remove this reminder. Saved history is unchanged.")
+                    }
+                }
+                .padding(KiviSpace.s16).frame(maxWidth: .infinity, alignment: .leading)
+                .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+
+    private func stopPlayback() {
+        player?.stop()
+        player = nil
+    }
+
     private func play() {
         guard let url = recovery.recoveryURL else { return }
-        do { player?.stop(); player = try AVAudioPlayer(contentsOf: url); player?.play(); playbackError = nil }
-        catch { playbackError = "could not play this recording: \(error.localizedDescription)" }
+        do {
+            let audio = try AVAudioPlayer(contentsOf: url)
+            guard audio.play() else { playbackError = "couldn’t play this recording"; return }
+            player = audio
+            playbackError = nil
+        }
+        catch { playbackError = "Kivi couldn’t play this recording. You can still try getting the text." }
     }
 }
 

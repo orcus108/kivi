@@ -165,7 +165,7 @@ private struct MyWorkflowsPage: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
-        .confirmationDialog(
+        .kiviConfirmation(
             localizedAppText("Delete workflow?", de: "Workflow löschen?"),
             isPresented: Binding(
                 get: { pendingDeleteWorkflowId != nil },
@@ -174,8 +174,7 @@ private struct MyWorkflowsPage: View {
                         pendingDeleteWorkflowId = nil
                     }
                 }
-            ),
-            titleVisibility: .visible
+            )
         ) {
             Button(localizedAppText("Delete", de: "Löschen"), role: .destructive) {
                 guard let pendingDeleteWorkflowId,
@@ -1126,7 +1125,7 @@ private struct WorkflowEditorPage: View {
                 .padding(SettingsLayoutMetrics.pagePadding)
             }
         }
-        .sheet(isPresented: $showingAppPicker) {
+        .kiviInline(isPresented: $showingAppPicker) {
             WorkflowAppPickerSheet(
                 installedApps: profilesViewModel.installedApps,
                 selectedBundleIdentifiers: $draft.appBundleIdentifiers
@@ -2490,7 +2489,7 @@ private struct WorkflowAppPickerSheet: View {
     let installedApps: [InstalledApp]
     @Binding var selectedBundleIdentifiers: [String]
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @State private var searchText = ""
 
     private var filteredApps: [InstalledApp] {

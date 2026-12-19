@@ -36,13 +36,13 @@ struct DictionarySettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .sheet(isPresented: $viewModel.isEditing) {
+        .kiviInline(isPresented: $viewModel.isEditing) {
             DictionaryEditorSheet(viewModel: viewModel)
         }
-        .sheet(isPresented: $isAppImportPresented) {
+        .kiviInline(isPresented: $isAppImportPresented) {
             AppVocabularyImportSheet(destination: .dictionary)
         }
-        .sheet(isPresented: $isTrainingPresented, onDismiss: {
+        .kiviInline(isPresented: $isTrainingPresented, onDismiss: {
             Task { await trainingService.cancel() }
         }) {
             DictionaryTrainingSheet(
@@ -50,23 +50,23 @@ struct DictionarySettingsView: View {
                 dismiss: { isTrainingPresented = false }
             )
         }
-        .alert(String(localized: "Error"), isPresented: Binding(
+        .kiviConfirmation(String(localized: "Error"), isPresented: Binding(
             get: { viewModel.error != nil },
             set: { if !$0 { viewModel.clearError() } }
         )) {
-            Button(String(localized: "OK")) { viewModel.clearError() }
+            Button(String(localized: "OK"), role: .cancel) { viewModel.clearError() }
         } message: {
             Text(viewModel.error ?? "")
         }
-        .alert(String(localized: "Import Complete"), isPresented: Binding(
+        .kiviConfirmation(String(localized: "Import Complete"), isPresented: Binding(
             get: { viewModel.importMessage != nil },
             set: { if !$0 { viewModel.clearImportMessage() } }
         )) {
-            Button(String(localized: "OK")) { viewModel.clearImportMessage() }
+            Button(String(localized: "OK"), role: .cancel) { viewModel.clearImportMessage() }
         } message: {
             Text(viewModel.importMessage ?? "")
         }
-        .alert(
+        .kiviConfirmation(
             resetConfirmationTitle,
             isPresented: Binding(
                 get: { viewModel.pendingResetRequest != nil },
@@ -1469,7 +1469,7 @@ private struct DictionaryBoostingBadge: View {
 
 private struct DictionaryEditorSheet: View {
     @ObservedObject var viewModel: DictionaryViewModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @FocusState private var focusedField: Field?
 
     enum Field {

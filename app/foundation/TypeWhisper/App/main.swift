@@ -52,8 +52,4 @@ if Bundle.main.bundleIdentifier == "dev.vedant.kivi-combined",
 }
 object_setClass(Bundle.main, OverrideBundle.self)
 
-if #available(macOS 15.0, *) {
-    TypeWhisperApp<SuppressedManagedAppWindowSceneConfiguration>.main()
-} else {
-    TypeWhisperApp<LegacyManagedAppWindowSceneConfiguration>.main()
-}
+TypeWhisperApp.main()

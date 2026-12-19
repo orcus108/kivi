@@ -8,25 +8,19 @@ struct KiviInsightsShareSnapshot: Identifiable {
     let report: KiviInsightReport
     let typingWPM: Int
     let isDemo: Bool
+    var rangeLabel: String {
+        guard let first = report.buckets.first, let last = report.buckets.last else { return "" }
+        let end = Calendar.current.date(byAdding: .day, value: -1, to: last.end) ?? last.id
+        return first.id.formatted(.dateTime.month().day().year()) + " – " + end.formatted(.dateTime.month().day().year())
+    }
     var savedTime: String {
         guard let seconds = report.estimatedSavedSeconds(typingWPM: typingWPM) else { return "—" }
         let minutes = Int(seconds / 60)
         if seconds > 0 && minutes == 0 { return "<1 min" }
         return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes) min"
     }
-    var writingComparison: String {
-        let words = report.words
-        guard words > 0 else { return "Your first words are still ahead." }
-        let books = words / KiviInsightReport.wordsPerShortBook
-        if books > 0 {
-            return books == 1
-                ? "That’s enough words for a whole short book!"
-                : "That’s enough words for \(books.formatted()) short books!"
-        }
-        guard words >= KiviInsightReport.wordsPerPage else { return "That’s the start of your first page!" }
-        let pages = Int((Double(words) / Double(KiviInsightReport.wordsPerPage)).rounded())
-        return "That’s about \(pages.formatted()) \(pages == 1 ? "page" : "pages") of writing!"
-    }
+    /// A plain scale for the total; the recap is shared repeatedly, so it shouldn't exclaim.
+    var writingComparison: String { report.wordScaleDescription ?? "Your first words are still ahead." }
     var speed: String { report.dictationWPM.map { "\($0.formatted(.number.precision(.fractionLength(0)))) WPM" } ?? "—" }
 
 }
@@ -64,7 +58,7 @@ struct KiviInsightsPoster: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text("all time").font(KiviTheme.body(18))
+                        Text(snapshot.rangeLabel).font(KiviTheme.body(15)).lineLimit(1).minimumScaleFactor(0.7)
                         if snapshot.isDemo { Text("demo stats").font(KiviTheme.medium(14)) }
                     }
                 }
@@ -78,14 +72,14 @@ struct KiviInsightsPoster: View {
                     .font(KiviTheme.body(21)).padding(.top, 9)
                 Rectangle().fill(ink.opacity(0.2)).frame(height: 1).padding(.top, 25).padding(.bottom, 21)
                 HStack(alignment: .top, spacing: 28) {
-                    stat(snapshot.savedTime, "of typing saved")
+                    stat(snapshot.savedTime, "typing time saved")
                     stat(snapshot.speed, "average dictation speed")
                 }
                 Spacer()
 
             }.padding(44)
             HStack(alignment: .firstTextBaseline) {
-                Text("heykivi.ai").font(KiviTheme.medium(22))
+                Text("Kivi Dev").font(KiviTheme.medium(22))
                 Spacer()
                 Text("voice typing for Mac").font(KiviTheme.body(18))
             }.padding(.horizontal, 44).frame(height: 70)
@@ -103,7 +97,7 @@ struct KiviInsightsPoster: View {
 
 struct KiviInsightsSharePreview: View {
     let snapshot: KiviInsightsShareSnapshot
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @State private var image: NSImage?
     @State private var png: Data?
     @State private var feedback = ""
@@ -122,7 +116,7 @@ struct KiviInsightsSharePreview: View {
                 if let image {
                     Image(nsImage: image).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel("All-time recap: \(snapshot.report.words.formatted()) words. \(snapshot.writingComparison) Estimated typing time saved: \(snapshot.savedTime), compared with typing at \(snapshot.typingWPM) WPM. Average dictation speed: \(snapshot.speed).")
+                        .accessibilityLabel("All-time recap: \(snapshot.report.words.formatted()) words. \(snapshot.writingComparison) Typing time saved: \(snapshot.savedTime), compared with typing at \(snapshot.typingWPM) WPM. Average dictation speed: \(snapshot.speed).")
                 } else {
                     Text("Preparing your image…").font(KiviTheme.body(14))
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -138,12 +132,11 @@ struct KiviInsightsSharePreview: View {
                     .disabled(png == nil || saving)
             }.frame(minHeight: 32)
         }
-        .padding(24).frame(width: 500, height: 650)
+        .padding(24).frame(width: 500).frame(maxHeight: 650)
         .foregroundStyle(KiviTheme.ink).background(KiviBackground())
-        .background(KiviShareWindowReader(reference: hostWindow, canDismiss: !saving) { dismiss() })
-        .interactiveDismissDisabled(saving)
+        .background(KiviShareWindowReader(reference: hostWindow))
         .onAppear(perform: render)
-        .onExitCommand { if !saving { dismiss() } }
+        .background(KiviEscapeCapture(enabled: !saving) { dismiss() })
     }
 
     @MainActor private func render() {
@@ -228,50 +221,18 @@ private final class KiviShareWindowReference {
 }
 private struct KiviShareWindowReader: NSViewRepresentable {
     let reference: KiviShareWindowReference
-    let canDismiss: Bool
-    let onDismiss: () -> Void
-
     func makeNSView(context: Context) -> WindowProbe {
         let view = WindowProbe()
-        configure(view)
+        view.reference = reference
         view.setAccessibilityElement(false)
         return view
     }
-    func updateNSView(_ view: WindowProbe, context: Context) { configure(view) }
-    static func dismantleNSView(_ view: WindowProbe, coordinator: ()) { view.stopMonitoring() }
-    private func configure(_ view: WindowProbe) {
-        view.reference = reference
-        view.canDismiss = canDismiss
-        view.onDismiss = onDismiss
-        reference.window = view.window
-    }
-
+    func updateNSView(_ view: WindowProbe, context: Context) { reference.window = view.window }
     final class WindowProbe: NSView {
         var reference: KiviShareWindowReference?
-        var canDismiss = false
-        var onDismiss: (() -> Void)?
-        private var clickMonitor: Any?
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             reference?.window = window
-            stopMonitoring()
-            guard window != nil else { return }
-            clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-                guard let self, self.canDismiss,
-                      let sheet = self.window, let parent = sheet.sheetParent,
-                      parent.attachedSheet === sheet, sheet.attachedSheet == nil,
-                      event.window === parent,
-                      parent.contentLayoutRect.contains(event.locationInWindow),
-                      !sheet.frame.contains(parent.convertPoint(toScreen: event.locationInWindow)) else { return event }
-                // Consume the click before dismissal so the dimmed page cannot act on it.
-                let dismiss = self.onDismiss
-                DispatchQueue.main.async { dismiss?() }
-                return nil
-            }
-        }
-        func stopMonitoring() {
-            if let clickMonitor { NSEvent.removeMonitor(clickMonitor); self.clickMonitor = nil }
         }
     }
 }

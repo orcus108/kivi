@@ -6,6 +6,7 @@ struct SelectionPaletteItem: Identifiable, Equatable {
     let title: String
     let subtitle: String?
     let iconSystemName: String?
+    var opensGroup = false
     let searchTokens: [String]
 
     init(
@@ -266,13 +267,8 @@ private struct SelectionPaletteContentView: View {
                 }
             }
         }
-        .frame(width: model.configuration.panelWidth, height: model.configuration.panelHeight)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.28), radius: 24, y: 12)
+        .frame(maxWidth: 760, maxHeight: .infinity)
+        .padding(24).tint(KiviTheme.green)
     }
 }
 
@@ -368,63 +364,17 @@ private struct SelectionPaletteRow: View {
     }
 }
 
-private final class SelectionPalettePanel: NSPanel {
-    var keyDownHandler: ((NSEvent) -> Bool)?
-
-    init() {
-        super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 300),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-
-        level = .floating
-        collectionBehavior = FloatingPanelSpacePolicy.selectionPaletteCollectionBehavior
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = false
-        isMovableByWindowBackground = false
-    }
-
-    override var canBecomeKey: Bool { true }
-
-    override func keyDown(with event: NSEvent) {
-        if keyDownHandler?(event) == true {
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    func positionOnActiveScreen() {
-        let screen = activeScreen() ?? NSScreen.main ?? NSScreen.screens.first
-        guard let screen else { return }
-
-        let screenFrame = screen.visibleFrame
-        let x = screenFrame.midX - frame.width / 2
-        let y = screenFrame.midY + 60
-
-        setFrameOrigin(NSPoint(x: x, y: y))
-    }
-
-    private func activeScreen() -> NSScreen? {
-        let mouseLocation = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
-    }
-}
-
 @MainActor
 final class SelectionPaletteController: SelectionPaletteControlling {
-    private var panel: SelectionPalettePanel?
-    private var hostingView: NSHostingView<SelectionPaletteContentView>?
     private var interactionModel: SelectionPaletteInteractionModel?
-    private var localClickMonitor: Any?
-    private var globalClickMonitor: Any?
+    private var keyMonitor: Any?
+    private var source: NSRunningApplication?
+    private let layerID = UUID()
     /// Bumped on every presentation, so selection/Escape handlers can tell
     /// whether they navigated to another level instead of dismissing.
     private var presentationID = UUID()
 
-    var isVisible: Bool { panel != nil }
+    var isVisible: Bool { interactionModel != nil }
 
     func show(
         configuration: SelectionPaletteConfiguration,
@@ -438,8 +388,25 @@ final class SelectionPaletteController: SelectionPaletteControlling {
         }
 
         let wrappedOnSelect: (SelectionPaletteItem) -> Void = { [weak self] item in
-            guard let self else { return }
+            guard let self, self.isVisible else { return }
             let presentedID = self.presentationID
+            if !item.opensGroup, let target = self.source {
+                self.hide()
+                // Opening the workspace transfers focus. Never insert while Kivi
+                // or a different application is still frontmost.
+                Task { @MainActor in
+                    for _ in 0..<20 {
+                        guard self.presentationID == presentedID, !Task.isCancelled else { return }
+                        if target.isActive {
+                            onSelect(item)
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(25))
+                    }
+                    AppModel.shared.notify("Couldn’t return to the original app. Nothing was inserted.")
+                }
+                return
+            }
             onSelect(item)
             // A selection handler that navigates to another level already
             // presents it — don't dismiss on top of it. Otherwise this
@@ -449,7 +416,7 @@ final class SelectionPaletteController: SelectionPaletteControlling {
             }
         }
         let onDismiss: () -> Void = { [weak self] in
-            guard let self else { return }
+            guard let self, self.isVisible else { return }
             let presentedID = self.presentationID
             if let onEscape {
                 onEscape()
@@ -463,7 +430,7 @@ final class SelectionPaletteController: SelectionPaletteControlling {
             }
         }
 
-        if let panel, let hostingView, let interactionModel {
+        if let interactionModel {
             // Level change: reuse the panel in place so it never jumps to
             // another screen on drill-in/drill-out.
             interactionModel.update(
@@ -472,9 +439,6 @@ final class SelectionPaletteController: SelectionPaletteControlling {
                 onSelect: wrappedOnSelect,
                 onDismiss: onDismiss
             )
-            let newSize = NSSize(width: configuration.panelWidth, height: configuration.panelHeight)
-            hostingView.frame = NSRect(origin: .zero, size: newSize)
-            panel.setContentSize(newSize)
             presentationID = UUID()
             return
         }
@@ -487,55 +451,38 @@ final class SelectionPaletteController: SelectionPaletteControlling {
         )
         self.interactionModel = interactionModel
 
-        let contentView = SelectionPaletteContentView(
-            model: interactionModel
-        )
-
-        let hosting = NSHostingView(rootView: contentView)
-        // The panel owns its fixed content size. Prevent SwiftUI from feeding
-        // intrinsic and min/max sizes back into the window constraint cycle.
-        hosting.sizingOptions = []
-        hosting.translatesAutoresizingMaskIntoConstraints = true
-        hostingView = hosting
-
-        let panelSize = NSSize(width: configuration.panelWidth, height: configuration.panelHeight)
-        let palettePanel = SelectionPalettePanel()
-        palettePanel.contentView = hosting
-        hosting.frame = NSRect(origin: .zero, size: panelSize)
-        palettePanel.setContentSize(panelSize)
-        palettePanel.positionOnActiveScreen()
-        palettePanel.keyDownHandler = { [weak interactionModel] event in
-            interactionModel?.handleKeyDown(event) ?? false
-        }
-
-        panel = palettePanel
-        palettePanel.makeKeyAndOrderFront(nil)
         presentationID = UUID()
-
-        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            if let panel = self?.panel, !panel.frame.contains(NSEvent.mouseLocation) {
-                self?.hide()
-            }
-            return event
+        if !AppConstants.isRunningTests, let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            source = front
         }
-        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
-            self?.hide()
+        let content = VStack {
+            HStack {
+                Button("back", action: onDismiss).buttonStyle(KiviButton(.quiet))
+                Spacer()
+            }
+            SelectionPaletteContentView(model: interactionModel)
+        }.frame(maxWidth: 800).padding(32)
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { [weak self] event in
+                if (event.object as? NSWindow)?.identifier?.rawValue == "kivi-main" { self?.hide() }
+            }
+        KiviInlineHost.shared.layers.append(.init(id: layerID, content: AnyView(content)))
+        guard !AppConstants.isRunningTests else { return }
+        ManagedAppWindowOpener.shared.open(id: "settings")
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, KiviInlineHost.shared.layers.last?.id == self.layerID,
+                  event.window?.identifier?.rawValue == "kivi-main" else { return event }
+            return self.interactionModel?.handleKeyDown(event) == true ? nil : event
         }
     }
 
     func hide() {
-        if let monitor = localClickMonitor {
-            NSEvent.removeMonitor(monitor)
-            localClickMonitor = nil
-        }
-        if let monitor = globalClickMonitor {
-            NSEvent.removeMonitor(monitor)
-            globalClickMonitor = nil
-        }
-        panel?.orderOut(nil)
-        panel = nil
-        hostingView = nil
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        KiviInlineHost.shared.remove(layerID)
         interactionModel = nil
+        source?.activate(options: [])
+        source = nil
     }
 }
 

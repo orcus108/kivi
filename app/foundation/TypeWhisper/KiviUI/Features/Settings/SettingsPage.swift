@@ -12,13 +12,61 @@ struct SettingsPage: View {
     private let devices = ServiceContainer.shared.audioDeviceService
     @AppStorage(IntentTextPipeline.cleanupKey) private var cleanup = true
     @AppStorage(IntentTextPipeline.structureKey) private var structure = true
-    @AppStorage(SelfCorrectionService.enabledKey) private var spokenSelfCorrection = true
+    @AppStorage(KiviOpenAICleanup.modeKey) private var hybridMode: String?
+    @AppStorage(KiviOpenAICleanup.fallbackKey) private var backupMode: String?
+    private var cleanupName: String {
+        if hybridMode == CleanupProvider.openAI.rawValue, let backup = KiviOpenAICleanup.fallback(backupMode) {
+            return "OpenAI · " + backup.name + " fallback"
+        }
+        if let provider = CleanupProvider(rawValue: hybridMode ?? "") { return provider.name }
+        return hybridMode == "none" ? "off" : "previous settings"
+    }
     @AppStorage(UserDefaultsKeys.historyEnabled) private var keepHistory = true
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var search = ""
+    @State private var showingLanguage = false
+    @State private var focusRow = ""
+    private struct Hit: Identifiable {
+        var title: String
+        var value: String
+        var section: KiviSettingsSection
+        var keywords: String
+        var id: String { section.id + title }
+    }
+    private var hits: [Hit] {
+        guard !search.isEmpty else { return [] }
+        let device = devices.inputDevices.first { $0.uid == devices.selectedDeviceUID }?.name ?? devices.disconnectedDeviceName ?? "system default"
+        let list: [Hit] = [
+            Hit(title: "microphone", value: device, section: .recording, keywords: "mic input"),
+            Hit(title: "test microphone", value: devices.isPreviewActive ? "listening" : "level test", section: .recording, keywords: "mic audio"),
+            Hit(title: "microphone", value: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized ? "allowed" : "review access", section: .permissions, keywords: "mic permission access"),
+            Hit(title: "kivi key", value: KiviPractice.key ?? "unassigned", section: .keyboardShortcuts, keywords: "hotkey shortcut hold tap"),
+            Hit(title: "incognito", value: model.incognito ? "on" : "off", section: .privacy, keywords: "private privacy"),
+            Hit(title: "save takes", value: keepHistory ? "on" : "off", section: .privacy, keywords: "private history"),
+            Hit(title: "dictation cleanup", value: cleanupName, section: .writing, keywords: "openai fallback backup free api groq gemini key stammer speech"),
+            Hit(title: "literal mode", value: model.saved.literal ? "on" : "off", section: .writing, keywords: "cleanup"),
+            Hit(title: "spoken language", value: spokenLanguage, section: .recording, keywords: "language"),
+            Hit(title: "recovery", value: "missing words and recordings", section: .recording, keywords: "recover audio")
+        ]
+        return list.filter { hit in search.split(separator: " ").allSatisfy { (hit.title + " " + hit.keywords + " " + hit.value).localizedCaseInsensitiveContains(String($0)) } }
+    }
+    private func jump(_ hit: Hit) {
+        model.settingsSection = hit.section.rawValue
+        focusRow = hit.title
+        if hit.title == "recovery" { KiviRecoveryWindow.shared.show() }
+        if hit.title == "spoken language" { showingLanguage = true }
+    }
     @State private var detailWidth: CGFloat = 800
     @State private var hoveredSettingsSection: KiviSettingsSection?
     @State private var showMoreShortcuts = false
+    @State private var showCancellationOptions = false
+    private var spokenLanguage: String {
+        let settings = SettingsViewModel.shared
+        let names = settings.languageSelection.selectedCodes.compactMap { code in
+            settings.availableLanguages.first { $0.code == code }?.name ?? Locale.current.localizedString(forIdentifier: code)
+        }
+        return names.isEmpty ? "detect automatically" : names.joined(separator: " and ")
+    }
     @State private var showMicrophones = false
     @FocusState private var focusedCancellation: CancellationBehavior?
     private let pillPreview = IndicatorPreviewSession.shared
@@ -29,7 +77,7 @@ struct SettingsPage: View {
     @Namespace private var sectionSpace
     private let mainSections: [KiviSettingsSection] = [.general, .writing, .keyboardShortcuts, .recording, .recordingIndicator]
     private let privacySections: [KiviSettingsSection] = [.permissions, .privacy]
-    private let moreSections: [KiviSettingsSection] = [.advanced, .billing, .account, .about]
+    private let moreSections: [KiviSettingsSection] = [.advanced, .about]
     private var section: KiviSettingsSection { .resolve(model.settingsSection) }
     private var resetTitle: String? {
         switch section {
@@ -43,6 +91,7 @@ struct SettingsPage: View {
         let _ = signals.revision
         HStack(spacing: 0) {
             sidebar
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     adaptiveRow {
@@ -55,11 +104,22 @@ struct SettingsPage: View {
                     detail.kiviReveal(1)
                 }.padding(.horizontal, KiviSpace.s32).padding(.top, KiviSpace.s48).padding(.bottom, KiviSpace.s48).frame(maxWidth: .infinity, alignment: .leading)
             }.id(model.settingsSection)
+                .task(id: focusRow) {
+                    guard !focusRow.isEmpty else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(focusRow, anchor: .center)
+                    try? await Task.sleep(for: .seconds(1.8))
+                    if !Task.isCancelled { focusRow = "" }
+                }
                 .transition(KiviMotion.pageSwap(reduce: reduceMotion))
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
+            }
         }
+        .kiviInline(isPresented: $showingLanguage) { RecordingLanguageCard().frame(width: 520) }
         .foregroundStyle(KiviTheme.ink)
         .onAppear { model.refreshEngineStatus() }
+        .onChange(of: keepHistory) { _, enabled in if !enabled { CleanupInspection.shared.clear() } }
         .onChange(of: section) { _, _ in showMicrophones = false }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in permissionRefresh.toggle(); model.refreshEngineStatus() }
 
@@ -69,21 +129,21 @@ struct SettingsPage: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: KiviSpace.s8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 12))
-                TextField("search settings", text: $search).textFieldStyle(.plain).font(KiviType.footnote)
+                TextField("find a setting", text: $search).textFieldStyle(.plain).font(KiviType.footnote)
+                    .onSubmit { if let hit = hits.first { jump(hit) } }
+                if !search.isEmpty { IconButton(icon: "xmark", label: "clear settings search") { search = "" } }
             }.foregroundStyle(KiviTheme.muted).padding(.horizontal, KiviSpace.s12).frame(height: 30)
                 .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 7)).overlay(RoundedRectangle(cornerRadius: 7).stroke(KiviTheme.line))
-            Button { model.settingsSection = "account" } label: {
-                HStack(spacing: KiviSpace.s12) {
-                    avatar(size: 32)
-                    VStack(alignment: .leading, spacing: KiviSpace.s4) {
-                        HStack(spacing: KiviSpace.s6) { Text("Vedant Misra").font(KiviType.bodyStrong); proBadge }
-                        Text("personal").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
-                    }
-                    Spacer(minLength: 0)
-                }.padding(.horizontal, KiviSpace.s12).padding(.vertical, KiviSpace.s20)
-            }.buttonStyle(.plain)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    ForEach(hits) { hit in
+                        Button { jump(hit) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(hit.section == .permissions ? "microphone access" : hit.title).font(KiviType.bodyStrong)
+                                Text(hit.value).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).lineLimit(2)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(10).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
                     sidebarLabel("kivi")
                     ForEach(mainSections.filter { $0.matches(search) }) { sidebarRow($0) }
                     if privacySections.contains(where: { $0.matches(search) }) {
@@ -94,11 +154,11 @@ struct SettingsPage: View {
                         sidebarLabel("more").padding(.top, KiviSpace.s20)
                         ForEach(moreSections.filter { $0.matches(search) }) { sidebarRow($0) }
                     }
-                    if !KiviSettingsSection.allCases.contains(where: { $0.matches(search) }) {
+                    if hits.isEmpty && !KiviSettingsSection.allCases.contains(where: { $0.matches(search) }) {
                         Text("no settings match").font(KiviType.footnote).foregroundStyle(KiviTheme.muted).padding(KiviSpace.s12)
                         Button("clear search") { search = "" }.buttonStyle(KiviButton(.quiet, size: .small)).padding(.horizontal, KiviSpace.s12)
                     }
-                }.padding(.bottom, KiviSpace.s12)
+                }.padding(.vertical, KiviSpace.s16)
             }
             Spacer()
             Rectangle().fill(KiviTheme.line).frame(height: 1).padding(.bottom, KiviSpace.s16)
@@ -147,8 +207,6 @@ struct SettingsPage: View {
         case .permissions: permissions
         case .privacy: privacy
         case .advanced: advancedTools
-        case .billing: billing
-        case .account: account
         case .about: about
         }
     }
@@ -164,15 +222,15 @@ struct SettingsPage: View {
 
             sectionLabel("behavior").padding(.top, KiviSpace.s32)
             group {
-                settingsRow("open at login", "start Kivi when you log in to your Mac") { Toggle("open at login", isOn: $launchAtLogin).labelsHidden().toggleStyle(SettingsSwitchStyle()).onChange(of: launchAtLogin) { _, enabled in Task { do { if enabled { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() } } catch { launchAtLogin = SMAppService.mainApp.status == .enabled; model.notify(error.localizedDescription) } } } }
+                settingsRow("open Kivi when I log in", "") { Toggle("open at login", isOn: $launchAtLogin).labelsHidden().toggleStyle(SettingsSwitchStyle()).onChange(of: launchAtLogin) { _, enabled in Task { do { if enabled { try SMAppService.mainApp.register() } else { try await SMAppService.mainApp.unregister() } } catch { launchAtLogin = SMAppService.mainApp.status == .enabled; model.notify("Couldn’t change login settings. Check Login Items in System Settings.") } } } }
                 rowDivider
-                settingsRow("reduce motion", "use less animation throughout Kivi") {
+                settingsRow("reduce motion", "") {
                     Toggle("reduce motion", isOn: $model.saved.reduceMotion).labelsHidden().toggleStyle(SettingsSwitchStyle()).onChange(of: model.saved.reduceMotion) { model.persist() }
                 }
             }
             sectionLabel("getting started").padding(.top, KiviSpace.s32)
             group {
-                settingsRow("welcome demo", "replay the first-run walkthrough.") { Button("replay") { model.showWelcome = true }.buttonStyle(KiviButton()) }
+                settingsRow("practice dictation", KiviPractice.instruction) { Button("practice") { model.showWelcome = true }.buttonStyle(KiviButton()) }
             }
         }
     }
@@ -217,7 +275,7 @@ struct SettingsPage: View {
     private var keyboardShortcuts: some View {
         VStack(alignment: .leading, spacing: KiviSpace.s24) {
             group {
-                settingsRow("dictation shortcuts", "pause global dictation keys without changing their assignments") {
+                settingsRow("dictation shortcuts", "use the keyboard to start speaking") {
                     Toggle("dictation shortcuts", isOn: Binding(
                         get: { !model.services.hotkeyService.dictationHotkeysPaused },
                         set: { model.services.hotkeyService.dictationHotkeysPaused = !$0 }
@@ -225,23 +283,27 @@ struct SettingsPage: View {
                 }
             }
             group {
-                KiviShortcutRow(slot: .hybrid, title: "kivi key", subtitle: "tap to toggle; hold to dictate")
-                rowDivider
-                KiviShortcutRow(slot: .pushToTalk, title: "hold to dictate", subtitle: "release to finish recording")
-                rowDivider
-                KiviShortcutRow(slot: .toggle, title: "toggle recording", subtitle: "press once to start, again to finish")
-            }
-            group {
-                KiviShortcutRow(slot: .pasteLastTranscription, title: "paste latest take", subtitle: "insert your latest take in the focused app")
-                rowDivider
-                KiviShortcutRow(slot: .copyLastTranscription, title: "copy latest take", subtitle: "copy your latest take to the clipboard")
-                rowDivider
-                KiviShortcutRow(slot: .recentTranscriptions, title: "recent takes", subtitle: "choose an earlier take to insert")
+                KiviShortcutRow(slot: .hybrid, title: "kivi key", subtitle: "hold to speak and release to finish, or press once to start and again to stop").id("kivi key")
             }
             Button { showMoreShortcuts.toggle() } label: {
-                HStack { Text("more keyboard shortcuts"); Spacer(); Image(systemName: showMoreShortcuts ? "chevron.up" : "chevron.down") }
+                HStack { Text(showMoreShortcuts ? "fewer shortcuts" : "more keyboard shortcuts"); Spacer(); Image(systemName: showMoreShortcuts ? "chevron.up" : "chevron.down") }
             }.buttonStyle(KiviButton()).accessibilityValue(showMoreShortcuts ? "expanded" : "collapsed")
             if showMoreShortcuts {
+                group {
+                    rowDivider
+                    KiviShortcutRow(slot: .kiviEdit, title: "edit", subtitle: "say how to change the words you selected")
+                    rowDivider
+                    KiviShortcutRow(slot: .pushToTalk, title: "hold to dictate", subtitle: "release to finish recording")
+                    rowDivider
+                    KiviShortcutRow(slot: .toggle, title: "toggle recording", subtitle: "press once to start, again to finish")
+                }
+                group {
+                    KiviShortcutRow(slot: .pasteLastTranscription, title: "paste last dictation", subtitle: "paste where you’re typing")
+                    rowDivider
+                    KiviShortcutRow(slot: .copyLastTranscription, title: "copy last dictation", subtitle: "copy the last words you spoke")
+                    rowDivider
+                    KiviShortcutRow(slot: .recentTranscriptions, title: "recent dictations", subtitle: "choose earlier text to paste")
+                }
                 group {
                     KiviShortcutRow(slot: .undoLastDictation, title: "undo last dictation", subtitle: "remove the last insertion when it is safe")
                     rowDivider
@@ -252,7 +314,7 @@ struct SettingsPage: View {
                     KiviShortcutRow(slot: .recorderToggle, title: "audio recorder", subtitle: "start or stop a recorder session")
                 }.padding(.top, KiviSpace.s12)
             }
-            caption("click a shortcut to change it, or set another. press Escape to cancel. conflicting keys keep their existing assignment.")
+            caption("Click a shortcut to change it. Press Escape to cancel.")
         }
     }
 
@@ -311,41 +373,49 @@ struct SettingsPage: View {
                         }
                 }
                 rowDivider
-                settingsRow("test microphone", devices.previewError?.localizedDescription ?? "speak to see your input level") {
-                    HStack { KiviDeviceMeter(devices: devices, reduceMotion: model.saved.reduceMotion).frame(width: 70); Button(devices.isPreviewActive ? "stop" : "test") { if devices.isPreviewActive { devices.stopPreview() } else { devices.startPreview() } }.buttonStyle(KiviButton()) }
+                settingsRow("test microphone", devices.previewError == nil ? "speak to see if Kivi can hear you" : "check microphone access and try again") {
+                    HStack(spacing: KiviSpace.s16) { KiviDeviceMeter(devices: devices, reduceMotion: model.saved.reduceMotion).fixedSize(); Button(devices.isPreviewActive ? "stop" : "test") { if devices.isPreviewActive { devices.stopPreview() } else { devices.startPreview() } }.buttonStyle(KiviButton()) }
                 }
             }
+            group {
+                settingsRow("spoken language", spokenLanguage) {
+                    Button("choose") { showingLanguage = true }.buttonStyle(KiviButton())
+                }
+            }.padding(.top, 12)
             sectionLabel("while recording").padding(.top, KiviSpace.s32)
             group {
-                settingsRow("live typing", "show partial words in supported text fields while you speak") {
+                settingsRow("live typing", "show words as you speak in apps that support it") {
                     Toggle("live typing", isOn: Binding(get: { dictation.liveFieldTranscriptEnabled }, set: { dictation.liveFieldTranscriptEnabled = $0 })).labelsHidden().toggleStyle(SettingsSwitchStyle())
                 }
                 rowDivider
-                VStack(alignment: .leading, spacing: KiviSpace.s12) {
-                    Text("cancel a take").font(KiviType.calloutStrong)
-                    Text("choose how Escape cancels a recording or processing").font(KiviType.body).foregroundStyle(KiviTheme.muted)
-                    ForEach(KiviCancellationChoice.all) { choice in
-                        Button { dictation.cancellationBehavior = choice.value } label: {
-                            HStack(spacing: KiviSpace.s12) {
-                                Image(systemName: dictation.cancellationBehavior == choice.value ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(dictation.cancellationBehavior == choice.value ? KiviTheme.green : KiviTheme.muted)
-                                VStack(alignment: .leading, spacing: KiviSpace.s4) {
-                                    Text(choice.title).font(KiviType.bodyStrong)
-                                    Text(choice.detail).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
-                                }
-                                Spacer(minLength: 0)
-                            }.padding(KiviSpace.s12).contentShape(Rectangle())
-                        }.buttonStyle(KiviSettingsOptionStyle(selected: dictation.cancellationBehavior == choice.value, focused: focusedCancellation == choice.value))
-                            .focused($focusedCancellation, equals: choice.value).focusEffectDisabled()
-                            .accessibilityAddTraits(dictation.cancellationBehavior == choice.value ? .isSelected : [])
-                    }
-                }.padding(KiviSpace.s20)
+                settingsRow("cancel a recording", KiviCancellationChoice.all.first { $0.value == dictation.cancellationBehavior }?.title ?? "Escape") {
+                    Button(showCancellationOptions ? "done" : "change") { showCancellationOptions.toggle() }
+                        .buttonStyle(KiviButton())
+                }
+                if showCancellationOptions {
+                    VStack(alignment: .leading, spacing: KiviSpace.s12) {
+                        ForEach(KiviCancellationChoice.all) { choice in
+                            Button { dictation.cancellationBehavior = choice.value; showCancellationOptions = false } label: {
+                                HStack(spacing: KiviSpace.s12) {
+                                    Image(systemName: dictation.cancellationBehavior == choice.value ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(dictation.cancellationBehavior == choice.value ? KiviTheme.green : KiviTheme.muted)
+                                    VStack(alignment: .leading, spacing: KiviSpace.s4) {
+                                        Text(choice.title).font(KiviType.bodyStrong)
+                                        Text(choice.detail).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
+                                    }
+                                    Spacer(minLength: 0)
+                                }.padding(KiviSpace.s12).contentShape(Rectangle())
+                            }.buttonStyle(KiviSettingsOptionStyle(selected: dictation.cancellationBehavior == choice.value, focused: focusedCancellation == choice.value))
+                                .focused($focusedCancellation, equals: choice.value).focusEffectDisabled()
+                                .accessibilityAddTraits(dictation.cancellationBehavior == choice.value ? .isSelected : [])
+                        }
+                    }.padding(KiviSpace.s20)
+                }
             }
-            sectionLabel("recovery").padding(.top, KiviSpace.s32)
             group {
-                settingsRow("recording recovery", "recover a cancelled or interrupted recording") { Button("open recovery") { KiviRecoveryWindow.shared.show() }.buttonStyle(KiviButton()) }
-            }
-            advancedLink("more recording options", detail: "advanced input priority and transcription settings", destination: "microphone").padding(.top, KiviSpace.s24)
+                settingsRow("recovery", "find missing words or unfinished recordings") { Button("open recovery") { KiviRecoveryWindow.shared.show() }.buttonStyle(KiviButton()) }
+            }.padding(.top, KiviSpace.s16)
+            advancedLink("more recording options", detail: "choose which microphone Kivi tries first", destination: "microphone").padding(.top, KiviSpace.s24)
         }.onDisappear { devices.stopPreview() }
     }
 
@@ -372,10 +442,8 @@ struct SettingsPage: View {
                     if accessibility { permissionBadge("active this session") }
                     else { Button("allow") { model.bridge.requestAccessibility(); permissionRefresh.toggle() }.buttonStyle(KiviButton()) }
                 }
-                rowDivider
-                settingsRow("target-app context", "recognize the app and text field where your words should appear") { Image(systemName: accessibility ? "checkmark.circle" : "lock").foregroundStyle(accessibility ? KiviTheme.green : KiviTheme.muted) }
             }.id(permissionRefresh)
-            caption("The selected speech engine handles recognition. Parakeet runs locally and does not require Apple Speech Recognition access.").padding(.top, KiviSpace.s20)
+            Button("practice dictation") { model.showWelcome = true }.buttonStyle(KiviButton()).padding(.top, 20)
         }
     }
     private func permissionBadge(_ text: String) -> some View {
@@ -392,6 +460,18 @@ struct SettingsPage: View {
                 rowDivider
                 settingsRow("export your dictations", "save this app’s history as a text file") { Button("export") { model.exportHistory() }.buttonStyle(KiviButton()) }
             }
+            sectionLabel("processing").padding(.top, 28)
+            group {
+                settingsRow("chat", model.talk.usesGroq ? "Messages go to an online service, even in Incognito." : "Processed on this Mac.") {
+                    Button("configure") { model.settingsSection = "writing" }.buttonStyle(KiviButton())
+                }
+                rowDivider
+                settingsRow("dictation cleanup", cleanupName) {
+                    Button("configure") { model.settingsSection = "writing" }.buttonStyle(KiviButton())
+                }
+                rowDivider
+                settingsRow("learn from corrections", model.incognito ? "paused in Incognito" : "remember repeated edits in supported apps") { KiviLearningSwitch() }
+            }
             sectionLabel("on this Mac").padding(.top, KiviSpace.s32)
             group {
                 settingsRow("local storage", "your saved takes and settings are kept on this Mac") { Image(systemName: "internaldrive").foregroundStyle(KiviTheme.green) }
@@ -399,35 +479,6 @@ struct SettingsPage: View {
                 settingsRow("retention and backups", "manage recording audio, history retention and local backups") { Button("configure") { model.openAdvanced("privacy") }.buttonStyle(KiviButton()) }
             }
             Text(model.dataDirectory.path).font(KiviTheme.mono(11)).foregroundStyle(KiviTheme.muted).textSelection(.enabled).padding(.top, KiviSpace.s20)
-        }
-    }
-
-    private var billing: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: KiviSpace.s24) {
-                HStack { Text("kivi").font(KiviTheme.serif(34)); Text("local").font(KiviType.display).italic().foregroundStyle(KiviTheme.green); Spacer(); Text("personal").font(KiviTheme.mono(11)).foregroundStyle(KiviTheme.muted) }
-                HStack(alignment: .firstTextBaseline) { KiviTodayWords(history: model.history); Text("words today").foregroundStyle(KiviTheme.muted); Spacer() }
-                Rectangle().fill(KiviTheme.line).frame(height: 1)
-                Text("Your existing engines, your Mac. No Kivi subscription is connected to this independent build.").font(KiviType.body).foregroundStyle(KiviTheme.muted)
-            }.padding(KiviSpace.s24).background(LinearGradient(colors: [KiviTheme.green.opacity(0.13), KiviTheme.panel], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 9)).overlay(RoundedRectangle(cornerRadius: 9).stroke(KiviTheme.green.opacity(0.2)))
-            sectionLabel("capabilities").padding(.top, KiviSpace.s32)
-            group { settingsRow("speech and editing models", model.modelStatus) { Button("manage") { model.openAdvanced("models") }.buttonStyle(KiviButton()) } }
-        }
-    }
-
-    private var account: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            group {
-                HStack(spacing: KiviSpace.s20) { avatar(size: 56); VStack(alignment: .leading, spacing: KiviSpace.s8) { Text("Vedant Misra").font(KiviType.title); caption("personal · on this Mac") }; Spacer() }.padding(KiviSpace.s24)
-                rowDivider
-                settingsRow("local workspace", "your functional app, separate from the original Kivi and Intent installations") { Image(systemName: "checkmark.circle").foregroundStyle(KiviTheme.green) }
-            }
-            sectionLabel("your setup").padding(.top, KiviSpace.s32)
-            group {
-                settingsRow("engines and integrations", "manage your existing speech and text providers") { Button("configure") { model.openAdvanced("models") }.buttonStyle(KiviButton()) }
-                rowDivider
-                settingsRow("data and privacy", "your dictations, retention and exports") { Button("open") { model.settingsSection = "privacy & data" }.buttonStyle(KiviButton()) }
-            }
         }
     }
 
@@ -442,7 +493,9 @@ struct SettingsPage: View {
                     Button { model.notify("Independent private UI study of Kivi by Sarvam AI. Combined version 1.0. Original artwork and fonts belong to their respective owners.") } label: { Image(systemName: "questionmark.circle").font(.system(size: 17)) }.buttonStyle(.plain).foregroundStyle(KiviTheme.muted).help("About this independent recreation")
                 }.padding(KiviSpace.s20)
                 rowDivider
-                settingsRow("software updates", "you’re using the local development build") { Button("check now") { model.notify("Kivi Dev \(AppConstants.appVersion) · built locally. Automatic upstream replacement is disabled.") }.buttonStyle(KiviButton()) }
+                settingsRow("version " + AppConstants.appVersion, "Independent local edition. No subscription is connected.") {
+                    Button("copy project link") { model.copy("https://github.com/orcus108/kivi") }.buttonStyle(KiviButton())
+                }
             }
             sectionLabel("follow kivi").padding(.top, KiviSpace.s32)
             group {
@@ -460,44 +513,36 @@ struct SettingsPage: View {
 
     private var writing: some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionLabel("text processing")
-            group {
-                settingsRow("light cleanup", "remove clear hesitations and accidental repeats") { Toggle("light cleanup", isOn: $cleanup).labelsHidden().toggleStyle(SettingsSwitchStyle()) }
-                rowDivider
-                settingsRow("format spoken lists", "format explicit lists and new-paragraph instructions") { Toggle("format spoken lists", isOn: $structure).labelsHidden().toggleStyle(SettingsSwitchStyle()) }
-                rowDivider
-                settingsRow("literal mode", "skip cleanup, dictionary replacements, text shortcuts and writing styles") { Toggle("literal mode", isOn: $model.saved.literal).labelsHidden().toggleStyle(SettingsSwitchStyle()).onChange(of: model.saved.literal) { model.persist() } }
+            sectionLabel("dictation cleanup")
+            group { KiviCleanupSetup() }
+            if hybridMode != "none" {
+                sectionLabel("text processing").padding(.top, KiviSpace.s32)
+                group {
+                    if model.saved.literal {
+                        caption("Literal mode pauses cleanup, formatting, dictionary corrections and phrases.").padding(16)
+                    }
+                    settingsRow("light cleanup", "remove “um” and repeated words") { Toggle("light cleanup", isOn: $cleanup).labelsHidden().toggleStyle(SettingsSwitchStyle()) }
+                    rowDivider
+                    settingsRow("format spoken lists", "start a new paragraph when you say “new paragraph”") { Toggle("format spoken lists", isOn: $structure).labelsHidden().toggleStyle(SettingsSwitchStyle()) }
+                    rowDivider
+                    settingsRow("literal mode", "keep your exact words without corrections or formatting") { Toggle("literal mode", isOn: $model.saved.literal).labelsHidden().toggleStyle(SettingsSwitchStyle()).onChange(of: model.saved.literal) { model.persist() } }
+                }
             }
             sectionLabel("personalization").padding(.top, KiviSpace.s32)
             group {
                 settingsRow("learn from corrections", model.incognito ? "paused while incognito is on" : "remember names you correct repeatedly in supported apps") { KiviLearningSwitch() }
                 rowDivider
-                settingsRow("styles & rules", "choose how Kivi writes in different apps") { Button("open styles") { model.page = .styles }.buttonStyle(KiviButton()) }
+                settingsRow("styles & rules", "choose how Kivi writes in each app") { Button("open styles") { model.page = .styles }.buttonStyle(KiviButton()) }
             }
             sectionLabel("chat").padding(.top, KiviSpace.s32)
             group { KiviTalkModelSettings(conversation: model.talk) }
-            sectionLabel("spoken corrections").padding(.top, KiviSpace.s32)
-            group {
-                settingsRow("resolve spoken corrections", "keep your final wording after phrases like ‘no, I mean…’") {
-                    Toggle("resolve spoken corrections", isOn: $spokenSelfCorrection).labelsHidden().toggleStyle(SettingsSwitchStyle())
-                }
-            }
-            caption("when configured, transcript text is sent to \(SelfCorrectionService.groqSelected ? "Groq" : "Gemini") for this step. audio stays on your Mac. provider and key settings are in advanced tools.").padding(.top, KiviSpace.s12)
+
         }
     }
 
     private var advancedTools: some View {
         VStack(alignment: .leading, spacing: 0) {
-            caption("these options open the existing advanced settings window.").padding(.bottom, KiviSpace.s24)
-            sectionLabel("models & providers")
-            group {
-                settingsRow("speech engine", model.modelStatus) { Button("manage engines") { model.openAdvanced("models") }.buttonStyle(KiviButton()) }
-                rowDivider
-                settingsRow("spoken-correction provider", "configure the text provider and API key for spoken corrections") {
-                    Button("configure provider") { model.openAdvanced("general") }.buttonStyle(KiviButton())
-                }
-            }
-            sectionLabel("latest take").padding(.top, KiviSpace.s32)
+            sectionLabel("latest take")
             group {
                 settingsRow("read back", "listen to the latest dictated text") {
                     Button("read back") { model.services.dictationViewModel.readBackLastTranscription() }
@@ -505,18 +550,12 @@ struct SettingsPage: View {
                         .disabled(model.services.dictationViewModel.lastTranscribedText == nil)
                 }
             }
-            sectionLabel("diagnostics").padding(.top, KiviSpace.s32)
-            group {
-                settingsRow("error log", "inspect recent technical errors") {
-                    Button("open log") { ManagedAppWindowOpener.shared.open(id: "errors") }.buttonStyle(KiviButton())
-                }
-            }
-            sectionLabel("editing & workflows").padding(.top, KiviSpace.s32)
+            sectionLabel("editing & recording").padding(.top, KiviSpace.s32)
             group {
                 settingsRow("edit selected text", "review a rewrite, then apply or copy it") { Button("open editor") { MenuBarActionDispatcher.performInLastExternalApplication { IntentSelectionEditor.shared.captureSelection() } }.buttonStyle(KiviButton()) }
                 rowDivider
-                settingsRow("typed editing playground", "try an instruction with typed text") {
-                    Button("open playground") { model.openEditor() }.buttonStyle(KiviButton())
+                settingsRow("edit pasted text", "paste text and describe the change you want") {
+                    Button("paste text") { model.openEditor() }.buttonStyle(KiviButton())
                 }
                 rowDivider
                 settingsRow("spoken selection editing", "record an instruction for selected text") {
@@ -526,11 +565,26 @@ struct SettingsPage: View {
                     }
                 }
                 rowDivider
-                settingsRow("workflows", "configure reusable processing steps") { Button("open workflows") { model.openAdvanced("workflows") }.buttonStyle(KiviButton()) }
-                rowDivider
                 settingsRow("transcribe a file", "turn an existing audio file into text") { Button("open files") { model.openAdvanced("files") }.buttonStyle(KiviButton()) }
                 rowDivider
                 settingsRow("audio recorder", "record and manage longer sessions") { Button("open recorder") { model.openAdvanced("recorder") }.buttonStyle(KiviButton()) }
+            }
+            sectionLabel("models & workflows").padding(.top, KiviSpace.s32)
+            group {
+                settingsRow("workflows", "configure reusable processing steps") { Button("open workflows") { model.openAdvanced("workflows") }.buttonStyle(KiviButton()) }
+                rowDivider
+                settingsRow("speech engine", model.modelStatus) { Button("manage engines") { model.openAdvanced("models") }.buttonStyle(KiviButton()) }
+                rowDivider
+                settingsRow("older provider settings", "manage previous Groq or Gemini keys. Choose your dictation cleanup service in Writing.") {
+                    Button("older settings") { model.openAdvanced("general") }.buttonStyle(KiviButton())
+                }
+            }
+            sectionLabel("diagnostics").padding(.top, KiviSpace.s32)
+            group { CleanupInspector() }.padding(.bottom, KiviSpace.s12)
+            group {
+                settingsRow("error log", "inspect recent technical errors") {
+                    Button("open log") { ManagedAppWindowOpener.shared.open(id: "errors") }.buttonStyle(KiviButton())
+                }
             }
         }
     }
@@ -542,10 +596,6 @@ struct SettingsPage: View {
         }
     }
 
-    private var proBadge: some View { Text("pro").font(KiviTheme.serif(12)).italic().foregroundStyle(KiviTheme.green).padding(.horizontal, KiviSpace.s6).padding(.vertical, 1).background(KiviTheme.green.opacity(0.10), in: Capsule()) }
-    private func avatar(size: CGFloat) -> some View {
-        Text("V").font(KiviTheme.medium(size * 0.39)).foregroundStyle(Color(red: 0.77, green: 0.85, blue: 0.70)).frame(width: size, height: size).background(Color(red: 0.19, green: 0.25, blue: 0.16), in: Circle()).overlay(Circle().stroke(KiviTheme.line, lineWidth: 3))
-    }
     private func sectionLabel(_ text: String) -> some View { Text(text).font(KiviType.calloutStrong).padding(.bottom, KiviSpace.s8) }
     private func caption(_ text: String) -> some View { Text(text).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true) }
     private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View { VStack(spacing: 0, content: content).frame(maxWidth: .infinity).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(KiviTheme.line)) }
@@ -554,11 +604,12 @@ struct SettingsPage: View {
         adaptiveRow {
             VStack(alignment: .leading, spacing: KiviSpace.s6) {
                 HStack(spacing: KiviSpace.s6) { Text(title).font(KiviType.calloutStrong); if info { Image(systemName: "info.circle").font(.system(size: 11)).foregroundStyle(KiviTheme.muted) } }
-                Text(subtitle).font(KiviType.body).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
+                if !subtitle.isEmpty { Text(subtitle).font(KiviType.body).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true) }
             }
             if detailWidth >= 600 { Spacer(minLength: 4) }
             content().environment(\.kiviButtonSize, .small)
         }.padding(.horizontal, KiviSpace.s20).padding(.vertical, KiviSpace.s12).frame(minHeight: 66)
+            .background(focusRow == title ? KiviTheme.green.opacity(0.12) : .clear).id(title)
     }
     private func adaptiveRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         let layout = detailWidth < 600
@@ -595,7 +646,251 @@ private struct KiviDeviceMeter: View {
     var reduceMotion: Bool
     var body: some View { Waveform(level: Double(devices.previewAudioLevel), reduceMotion: reduceMotion || !devices.isPreviewActive) }
 }
-private struct KiviTodayWords: View {
-    @ObservedObject var history: KiviHistoryStore
-    var body: some View { Text("\(history.summary.todayWords)").font(KiviTheme.mono(30)) }
+
+private struct KiviCleanupSetup: View {
+    @EnvironmentObject var model: AppModel
+    @AppStorage(KiviOpenAICleanup.modeKey) private var mode: String?
+    @AppStorage(UserDefaultsKeys.historyEnabled) private var history = true
+    @State private var key = ""
+    @State private var connecting: Task<Void, Never>?
+    @State private var message: String?
+    @State private var editing: CleanupProvider?
+    @State private var managing = false
+    @AppStorage(KiviOpenAICleanup.fallbackKey) private var backupMode: String?
+    @State private var settingBackup = false
+    @AppStorage("kivi.free.cleanup.provider") private var freeChoice: String?
+    @FocusState private var focused: Bool
+
+    private var local: Bool {
+        guard let id = model.services.modelManagerService.selectedProviderId else { return false }
+        return PluginManager.shared?.loadedTranscriptionPlugin(for: id)?.manifest.resolvedHosting == .local
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                choice("off", selected: mode == "none") { select(nil) }
+                choice("free API", selected: isFree) { select(freeProvider) }.help("Use Groq or Gemini for transcript cleanup")
+                choice("OpenAI", selected: current == .openAI) { select(.openAI) }
+            }
+            if let editing {
+                setup(editing)
+            } else {
+                if current == nil {
+                    Text("Free API uses Groq or Gemini. Both API modes send dictated text to the selected service.").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                }
+                if let current {
+                    Text(!local ? "Paused. Choose on-device dictation to use cleanup." :
+                        model.saved.literal || model.incognito || !history ? "Paused during literal mode, incognito or when history is off." :
+                        "Each dictated transcript goes to \(current.name). Audio stays on your Mac.")
+                        .font(KiviType.body).foregroundStyle(KiviTheme.muted)
+                } else if mode == "none" {
+                    Text("Your words stay as transcribed. No cleanup request is sent.").font(KiviType.body)
+                } else {
+                    Text(legacyDescription).font(KiviType.body)
+                }
+                if current == .openAI { fallbackOptions }
+                if isFree {
+                    freeOptions
+                }
+                Button(managing ? "hide keys" : "manage keys") { managing.toggle() }
+                    .buttonStyle(KiviButton(.quiet, size: .small))
+                if managing {
+                    ForEach([CleanupProvider.openAI, .groq, .gemini], id: \.self) { provider in
+                        HStack {
+                            Text(provider.name).font(KiviType.body)
+                            Spacer()
+                            Button("set key") { begin(provider) }.buttonStyle(KiviButton(size: .small))
+                            Button("remove from Keychain") { disconnect(provider) }.buttonStyle(KiviButton(.quiet, size: .small))
+                        }
+                    }
+                    Text("Removing a key here leaves older keys saved in other tools alone.").font(KiviType.footnote)
+                }
+            }
+            if let message { Text(message).font(KiviType.body) }
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).onDisappear { reset() }
+    }
+
+    private var current: CleanupProvider? { CleanupProvider(rawValue: mode ?? "") }
+    private var isFree: Bool { current == .groq || current == .gemini }
+    private var legacyDescription: String {
+        if mode == nil && IntentTextPipeline.enabled(SelfCorrectionService.enabledKey) {
+            return "Previous settings apply. Spoken corrections may go to \(SelfCorrectionService.groqSelected ? "Groq" : "Gemini")."
+        }
+        return "Local settings apply. Choose off for the original transcript."
+    }
+    private var freeProvider: CleanupProvider {
+        if freeChoice == "groq" { return .groq }
+        if freeChoice == "gemini" { return .gemini }
+        let preferred: CleanupProvider = SelfCorrectionService.groqSelected ? .groq : .gemini
+        let other: CleanupProvider = preferred == .groq ? .gemini : .groq
+        return preferred.savedKey() == nil && other.savedKey() != nil ? other : preferred
+    }
+    private func choice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).buttonStyle(KiviChoiceStyle(selected: selected))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    private var fallbackOptions: some View {
+        let backup = KiviOpenAICleanup.fallback(backupMode)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("if OpenAI is unavailable").font(KiviType.bodyStrong)
+            HStack(spacing: 8) {
+                choice("no API", selected: backup == nil) { reset(); backupMode = nil }
+                ForEach([CleanupProvider.groq, .gemini], id: \.self) { provider in
+                    choice(provider.name, selected: backup == provider) {
+                        if provider.savedKey() == nil {
+                            begin(provider)
+                            settingBackup = true
+                        } else {
+                            reset()
+                            backupMode = provider.rawValue
+                        }
+                    }
+                }
+            }
+            Text(backup.map { "Kivi sends the transcript to " + $0.name + " once if OpenAI fails. If both fail, cleanup stays on this Mac." }
+                ?? "Cleanup stays on this Mac if OpenAI fails. Choose Groq or Gemini to send the transcript there instead.")
+                .font(KiviType.footnote).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    private var freeOptions: some View {
+        HStack {
+            choice("Groq", selected: current == .groq) { select(.groq) }
+            choice("Gemini", selected: current == .gemini) { select(.gemini) }
+            Text("Your provider’s limits and rates apply.").font(KiviType.footnote)
+        }
+    }
+    @ViewBuilder private func setup(_ provider: CleanupProvider) -> some View {
+        if provider != .openAI && !settingBackup { freeOptions }
+        Text("Add a \(provider.name) key").font(KiviType.bodyStrong)
+        SecureField("\(provider.name) API key", text: $key).textFieldStyle(.plain).font(KiviType.body)
+            .padding(12).background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? KiviTheme.green : KiviTheme.line))
+            .focused($focused).disabled(connecting != nil).accessibilityLabel("\(provider.name) API key")
+        Text(settingBackup ? "Checks a sample and saves the key in Keychain. Only sends transcripts to " + provider.name + " if OpenAI is unavailable." : "Checks a sample, saves the key in Mac Keychain, then sends dictated text to \(provider.name). Your current choice stays active until then.")
+            .font(KiviType.body).foregroundStyle(KiviTheme.muted)
+        HStack {
+            Button(connecting == nil ? (settingBackup ? "check & use as fallback" : "check & turn on") : "checking…") { connect(provider) }
+                .buttonStyle(KiviButton(primary: true)).disabled(key.isEmpty || connecting != nil)
+            Button("cancel") { reset() }.buttonStyle(KiviButton(.quiet)).keyboardShortcut(.cancelAction)
+        }
+    }
+    private func reset() {
+        settingBackup = false
+        connecting?.cancel()
+        connecting = nil
+        key = ""
+        editing = nil
+        message = nil
+        managing = false
+    }
+    private func begin(_ provider: CleanupProvider) {
+        reset()
+        editing = provider
+        focused = true
+    }
+    private func select(_ provider: CleanupProvider?) {
+        reset()
+        if let provider, provider.savedKey() == nil { begin(provider); return }
+        activate(provider)
+    }
+    private func activate(_ provider: CleanupProvider?) {
+        if provider == .groq || provider == .gemini { freeChoice = provider?.rawValue }
+        mode = provider?.rawValue ?? "none"
+        CleanupInspection.shared.clear()
+    }
+    private func disconnect(_ provider: CleanupProvider) {
+        if backupMode == provider.rawValue { backupMode = nil }
+        if current == provider { activate(nil) }
+        do {
+            try KeychainService.delete(service: provider.service)
+            message = "No \(provider.name) cleanup key in Keychain."
+        } catch { message = "Couldn’t remove the key. Unlock Mac Keychain and try again." }
+    }
+    private func connect(_ provider: CleanupProvider) {
+        let token = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = provider == .openAI ? "sk-" : provider == .groq ? "gsk_" : "AIza"
+        guard token.hasPrefix(prefix), !token.contains(where: \.isWhitespace) else {
+            message = "Paste a \(provider.name) key beginning with \(prefix)."
+            return
+        }
+        message = nil
+        connecting = Task { @MainActor in
+            do {
+                let sample = KiviOpenAICleanup.sample
+                let request = try provider.request(sample, key: token)
+                _ = try await KiviOpenAICleanup.send(request, text: sample, provider: provider)
+                guard !Task.isCancelled else { return }
+                try KeychainService.save(key: token, service: provider.service)
+                if settingBackup {
+                    backupMode = provider.rawValue
+                    settingBackup = false
+                } else {
+                    activate(provider)
+                }
+                key = ""
+                editing = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                if error is KeychainError { message = "Couldn’t save the key. Unlock Mac Keychain and try again." }
+                else { message = "Couldn’t check the sample. Check the key and connection, then retry." }
+            }
+            connecting = nil
+        }
+    }
+}
+
+struct CleanupInspector: View {
+    @ObservedObject private var inspection: CleanupInspection
+
+    init(inspection: CleanupInspection = .shared, expanded: Bool = false, showBody: Bool = false) {
+        self.inspection = inspection
+        _expanded = State(initialValue: expanded)
+        _showBody = State(initialValue: showBody)
+    }
+    @AppStorage(KiviOpenAICleanup.modeKey) private var mode: String?
+    @AppStorage(UserDefaultsKeys.historyEnabled) private var history = true
+    @State private var expanded = false
+    @State private var showBody = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(expanded ? "hide cleanup comparison" : "compare dictation cleanup") {
+                expanded.toggle()
+                showBody = false
+            }.buttonStyle(KiviButton(.quiet)).accessibilityValue(expanded ? "expanded" : "collapsed")
+            if expanded {
+                if !history || CleanupProvider(rawValue: mode ?? "") == nil {
+                    Text("Choose Free API or OpenAI in Writing and enable saved takes outside incognito.")
+                } else if let report = inspection.report {
+                    Text(report.provider.name + " · " + report.provider.model).font(KiviType.bodyStrong)
+                    Text(report.outcome)
+                    field(report.body == nil ? "original · not sent" : "before · transcript", report.before)
+                    if let reply = report.reply { field("after · provider reply", reply) }
+                    if report.result != report.reply { field("after local cleanup", report.result) }
+                    if let body = report.body {
+                        Button(showBody ? "hide request body" : "show request body") { showBody.toggle() }
+                            .buttonStyle(KiviButton(size: .small))
+                        if showBody { field("request body", String(decoding: body, as: UTF8.self)) }
+                    }
+                    Button("clear") { inspection.clear(); showBody = false }.buttonStyle(KiviButton())
+                } else {
+                    Text("Keeps one comparison in memory for 10 minutes. Use on-device dictation outside literal mode. No extra API call.")
+                    if inspection.ticket != nil {
+                        Text("Waiting for your next eligible dictation…").font(KiviType.bodyStrong)
+                        Button("cancel") { inspection.clear() }.buttonStyle(KiviButton())
+                    } else {
+                        Button("inspect next dictation") { showBody = false; inspection.arm() }.buttonStyle(KiviButton())
+                    }
+                }
+            }
+        }.font(KiviType.body).padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: history) { _, enabled in if !enabled { inspection.clear() } }
+    }
+    private func field(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.muted)
+            Text(verbatim: value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }

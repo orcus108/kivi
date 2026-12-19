@@ -103,6 +103,7 @@ enum HotkeySlotType: String, CaseIterable, Sendable {
     case recorderToggle
     case undoLastDictation
     case restoreRawTranscript
+    case kiviEdit
 
     var defaultsKey: String {
         switch self {
@@ -116,6 +117,7 @@ enum HotkeySlotType: String, CaseIterable, Sendable {
         case .recorderToggle: return UserDefaultsKeys.recorderToggleHotkey
         case .undoLastDictation: return UserDefaultsKeys.undoLastDictationHotkey
         case .restoreRawTranscript: return UserDefaultsKeys.restoreRawTranscriptHotkey
+        case .kiviEdit: return "kiviEditHotkey"
         }
     }
 
@@ -131,6 +133,7 @@ enum HotkeySlotType: String, CaseIterable, Sendable {
         case .recorderToggle: return UserDefaultsKeys.recorderToggleHotkeys
         case .undoLastDictation: return UserDefaultsKeys.undoLastDictationHotkeys
         case .restoreRawTranscript: return UserDefaultsKeys.restoreRawTranscriptHotkeys
+        case .kiviEdit: return "kiviEditHotkeys"
         }
     }
 }
@@ -143,7 +146,7 @@ extension HotkeySlotType {
         case .hybrid, .pushToTalk, .toggle:
             true
         case .promptPalette, .recentTranscriptions, .copyLastTranscription, .pasteLastTranscription, .recorderToggle,
-             .undoLastDictation, .restoreRawTranscript:
+             .undoLastDictation, .restoreRawTranscript, .kiviEdit:
             false
         }
     }
@@ -222,6 +225,7 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
     var onPasteLastTranscription: (() -> Void)?
     var onRecorderToggle: (() -> Void)?
     var onUndoLastDictation: (() -> Void)?
+    var onKiviEdit: (() -> Void)?
     var onRestoreRawTranscript: (() -> Void)?
     var onProfileDictationStart: ((UUID, UInt64) -> Void)?
     var onWorkflowDictationStart: ((UUID, UInt64) -> Void)?
@@ -2952,6 +2956,10 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
             onUndoLastDictation?()
             return
         }
+        if slotType == .kiviEdit {
+            onKiviEdit?()
+            return
+        }
         if slotType == .restoreRawTranscript {
             onRestoreRawTranscript?()
             return
@@ -3038,7 +3046,7 @@ final class HotkeyService: ObservableObject, @unchecked Sendable {
             break // handled on keyDown only
         case .undoLastDictation:
             break // handled on keyDown only
-        case .restoreRawTranscript:
+        case .restoreRawTranscript, .kiviEdit:
             break // handled on keyDown only
         case .recorderToggle:
             break // handled on keyDown only

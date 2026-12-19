@@ -123,6 +123,33 @@ final class LivePreviewEngineResolutionTests: XCTestCase {
         XCTAssertTrue(modelManager.canPrepareForTranscription(plugin))
     }
 
+    func testRecordingRecoveryCanRetryAutoUnloadedModelButRequiresSetupAfterManualUnload() throws {
+        let plugin = LivePreviewReadinessPlugin(isConfigured: false)
+        let manager = try installReadinessPlugin(plugin)
+        let key = LivePreviewReadinessPlugin.loadedModelDefaultsKey
+        preserveStandardDefault(key: key, value: "restorable-model")
+        let directory = try TestSupport.makeTemporaryDirectory()
+        defer { TestSupport.remove(directory) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DictationRecoveryAudioStore(directory: directory)
+        store.startNewRecording()
+        store.append([0.1, -0.1])
+        _ = try XCTUnwrap(store.preserveActiveRecording())
+        let recovery = DictationRecoveryViewModel(
+            audioRecordingService: AudioRecordingService(recoveryAudioStore: store),
+            modelManager: manager,
+            historyService: HistoryService(appSupportDirectory: directory),
+            audioFileService: AudioFileService(),
+            defaults: defaults
+        )
+        recovery.selectedEngine = plugin.providerId
+        XCTAssertTrue(recovery.canTranscribe)
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertFalse(recovery.canTranscribe)
+    }
+
     func testManuallyUnloadedEngineIsNotRestorable() throws {
         // Error class: treating a retained model SELECTION as restorable after a
         // MANUAL unload — plugins keep selectedModel but clear the persisted

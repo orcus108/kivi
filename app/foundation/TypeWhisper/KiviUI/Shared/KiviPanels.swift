@@ -2,31 +2,56 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// Shared outcome card for the recording pill and the main writing pad.
 struct KiviNoSpeechNotice: View {
-    var state: DictationViewModel.NoSpeechRetryState
-    var retry: () -> Void
+    @ObservedObject var model: DictationViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settled = false
+    @State private var hoveredTitle: String?
+
     var body: some View {
-        VStack(spacing: KiviSpace.s12) {
-            Text(title).font(KiviType.title).foregroundStyle(KiviTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            if case .ready = state {
-                Button(action: retry) { Label("try again", systemImage: "arrow.clockwise") }
-                    .buttonStyle(KiviButton(primary: true)).help("Transcribe this saved recording again")
-            } else if state == .checking {
-                Text("listening to the saved audio").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+        HStack(spacing: 10) {
+            if model.isInsertionRecoveryFeedback {
+                Image(systemName: "checkmark").foregroundStyle(KiviTheme.green)
             } else {
-                Text("please record again").font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                HStack(spacing: 2) {
+                    ForEach(0..<5) { index in
+                        Capsule().frame(width: 2, height: settled ? 2 : CGFloat([5, 11, 16, 9, 5][index]))
+                    }
+                }
+                .foregroundStyle(KiviTheme.muted)
+                .frame(height: 18)
+                .onAppear {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) { settled = true }
+                }
             }
-        }.frame(maxWidth: .infinity)
-    }
-    private var title: String {
-        switch state {
-        case .checking: "checking your recording…"
-        case .empty: "no speech found"
-        case .failed: "couldn’t check recording"
-        default: "no speech recognised"
+            Text(model.actionFeedbackMessage ?? "").foregroundStyle(KiviTheme.ink)
+            if let title = model.actionFeedbackActionTitle {
+                action(title, icon: model.canRetryNoSpeech ? "arrow.clockwise" : "doc.on.doc") {
+                    model.performActionFeedbackAction()
+                }
+                .help(model.canRetryNoSpeech ? "Transcribe this saved recording again" : "Copy recovered text")
+            }
+            if model.showMicSettings {
+                action("Mic settings", icon: "mic", perform: model.openMicrophoneSettings)
+            }
         }
+        .font(KiviTheme.body(14))
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+    }
+
+    private func action(_ title: String, icon: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(title).underline(hoveredTitle == title)
+            }
+            .foregroundStyle(KiviTheme.green)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredTitle = $0 ? title : nil }
     }
 }
 
@@ -50,19 +75,13 @@ struct KiviInsertionRecoveryNotice: View {
 
 @MainActor final class KiviAdvancedWindow {
     static let shared = KiviAdvancedWindow()
-    private var panel: NSWindow?
     func show(_ section: String) {
         if section == "recovery" { KiviRecoveryWindow.shared.show(); return }
         let mapping: [String: SettingsTab] = ["general": .general, "appearance": .appearance, "dictionary": .dictionary, "shortcuts": .snippets, "models": .integrations, "microphone": .dictation, "hotkeys": .hotkeys, "recovery": .dictationRecovery, "files": .fileTranscription, "recorder": .recorder, "workflows": .workflows, "privacy": .advanced]
         let target = mapping[section] ?? .general
-        if panel == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "Kivi · advanced tools"
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SettingsView(initialTab: target).tint(KiviTheme.green))
-            window.center(); panel = window
+        KiviNavigation.shared.push(.advanced, "advanced tools") {
+            SettingsView(initialTab: target).tint(KiviTheme.green)
         }
-        NSApp.activate(ignoringOtherApps: true); panel?.makeKeyAndOrderFront(nil)
         // Reassert the destination after the opening click/menu event completes.
         DispatchQueue.main.async { SettingsNavigationCoordinator.shared.navigate(to: target) }
     }
@@ -70,38 +89,93 @@ struct KiviInsertionRecoveryNotice: View {
 
 struct KiviSelectionEditorView: View {
     @ObservedObject var editor: IntentSelectionEditor
+    @State private var copied = false
     var body: some View {
-        VStack(alignment: .leading, spacing: KiviSpace.s20) {
-            HStack { Image(systemName: "sparkles").foregroundStyle(KiviTheme.green); Text("hey kivi").font(KiviTheme.serif(35)); Spacer(); Text("on your Mac").font(KiviTheme.mono(11)).foregroundStyle(KiviTheme.muted) }
-            Text(editor.isCaptured ? "your selection, with the original kept safe." : "a thought into words. or your words, a little differently.").font(KiviType.body).foregroundStyle(KiviTheme.muted)
-            HStack(alignment: .top, spacing: KiviSpace.s20) {
-                editorColumn("original", text: $editor.source, locked: editor.isCaptured || editor.busy)
-                editorColumn("preview", text: $editor.result, locked: editor.busy)
+        GeometryReader { geometry in
+            ScrollView {
+                workspace.frame(minHeight: geometry.size.height)
+                    .frame(maxWidth: .infinity)
             }
-            Text("tell kivi what to do").font(KiviTheme.mono(11)).foregroundStyle(KiviTheme.muted)
-            KiviField(title: "make it shorter. keep the dates and numbers.", text: $editor.instruction).disabled(editor.busy || editor.listening)
-            HStack(spacing: KiviSpace.s8) {
-                ForEach(["make it clearer", "make it concise", "turn into a list"], id: \.self) { request in Button(request) { editor.instruction = request }.buttonStyle(KiviButton()).disabled(editor.busy) }
-                Spacer()
-                if editor.listening { Button("finish instruction") { DictationViewModel.shared.stopSelectionInstruction() }.buttonStyle(KiviButton(primary: true)) }
-            }
-            Text(!editor.result.isEmpty && !editor.hasCurrentPreview && !editor.busy ? "Input changed. Rewrite again to create a current preview." : editor.message).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).textSelection(.enabled).frame(minHeight: 38, alignment: .topLeading)
-            HStack {
-                Button("copy original") { AppModel.shared.copy(editor.originalForCopy) }.buttonStyle(KiviButton())
-                Button("undo") { editor.undo() }.buttonStyle(KiviButton()).disabled(!editor.canUndo)
-                Spacer()
-                if editor.busy { ProgressView().controlSize(.small); Button("cancel") { editor.cancel() }.buttonStyle(KiviButton(.quiet)) }
-                else { Button("rewrite") { editor.rewrite() }.buttonStyle(KiviButton(primary: true)).disabled(editor.source.isEmpty || editor.instruction.isEmpty || editor.listening) }
-                Button("copy") { AppModel.shared.copy(editor.result) }.buttonStyle(KiviButton()).disabled(!editor.hasCurrentPreview)
-                if editor.isCaptured { Button("apply to selection") { editor.apply() }.buttonStyle(KiviButton(primary: true)).disabled(!editor.canApply) }
-                else { Button("use in writing pad") { AppModel.shared.draft = editor.result; AppModel.shared.page = .record }.buttonStyle(KiviButton(primary: true)).disabled(!editor.hasCurrentPreview) }
-            }
-        }.padding(KiviSpace.s32).frame(minWidth: 780, minHeight: 510).background(KiviBackground()).foregroundStyle(KiviTheme.ink).preferredColorScheme(AppModel.shared.saved.appearance == "light" ? .light : .dark)
+        }
     }
-    private func editorColumn(_ title: String, text: Binding<String>, locked: Bool) -> some View {
-        VStack(alignment: .leading, spacing: KiviSpace.s12) {
-            Text(title).font(KiviTheme.mono(11)).foregroundStyle(title == "preview" ? KiviTheme.green : KiviTheme.muted)
-            KiviTextEditor(text: text).padding(KiviSpace.s12).frame(height: 180).background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(title == "preview" ? KiviTheme.green.opacity(0.25) : KiviTheme.line)).disabled(locked)
+
+    private var workspace: some View {
+        VStack(alignment: .leading, spacing: KiviSpace.s16) {
+            HStack {
+                Text("edit text").font(KiviTheme.serif(35))
+                Spacer()
+            }
+            HStack(alignment: .top, spacing: KiviSpace.s16) {
+                column("original", text: $editor.source, prompt: "Paste text to edit", locked: editor.inputLocked || editor.isCaptured)
+                if editor.hasBasePreview {
+                    column("preview", text: $editor.result, prompt: "Review your wording here", locked: editor.inputLocked || !editor.hasBasePreview)
+                }
+            }
+            if let correction = editor.correction, editor.hasCurrentPreview {
+                Button("remember spelling  ·  " + correction.heard + " → " + correction.spelling) { editor.rememberSpelling() }
+                    .buttonStyle(KiviButton(.quiet, size: .small))
+            }
+            HStack {
+                KiviField(title: "Make it shorter, or replace Tuesday with Friday", text: $editor.instruction)
+                    .disabled(editor.inputLocked).onSubmit { editor.rewrite() }
+                if editor.listening {
+                    Button("finish") { editor.finishVoice() }.buttonStyle(KiviButton(primary: true))
+                } else {
+                    Button("say a change") { editor.voice() }
+                        .buttonStyle(KiviButton()).disabled(editor.inputLocked)
+                }
+                Button("make changes") { editor.rewrite() }
+                    .buttonStyle(KiviButton(primary: !editor.hasCurrentPreview)).disabled(!editor.canGenerate)
+            }
+            Text(editor.message).font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                .textSelection(.enabled).frame(minHeight: 36, alignment: .topLeading)
+            HStack {
+                if editor.busy || editor.listening {
+                    Button("cancel") { editor.cancel() }.buttonStyle(KiviButton(.quiet)).disabled(editor.isMutating)
+                }
+                if !editor.hasBasePreview && !editor.canUndo {
+                    if !editor.source.isEmpty {
+                        Button("copy original") { AppModel.shared.copy(editor.originalForCopy) }.buttonStyle(KiviButton(.quiet))
+                    }
+                } else {
+                    Button("copy original") { AppModel.shared.copy(editor.originalForCopy) }.buttonStyle(KiviButton()).disabled(editor.source.isEmpty)
+                    Spacer()
+                    if editor.canUndo { Button("undo") { editor.undo() }.buttonStyle(KiviButton()) }
+                    Button(copied ? "copied" : ("copy text")) { copied = AppModel.shared.copy(editor.result) }
+                        .buttonStyle(KiviButton(primary: !editor.hasTarget)).disabled(!editor.hasCurrentPreview)
+                    if editor.hasTarget {
+                        Button("apply") { editor.apply() }
+                            .buttonStyle(KiviButton(primary: true)).disabled(!editor.canApply)
+                    } else {
+                        Button("keep writing") {
+                            let model = AppModel.shared
+                            if !model.padText.isEmpty && model.padText != editor.result { model.previousPads.append(model.padText) }
+                            model.padText = editor.result
+                            KiviNavigation.shared.pad()
+                        }.buttonStyle(KiviButton()).disabled(!editor.hasCurrentPreview)
+                    }
+                }
+            }
+        }.padding(KiviSpace.s32).frame(maxWidth: 1080, maxHeight: .infinity).background(KiviBackground())
+            .foregroundStyle(KiviTheme.ink)
+            .background(KiviEscapeCapture(enabled: !editor.isMutating) {
+                if editor.busy || editor.listening { editor.cancel() }
+                else { editor.dismiss() }
+            })
+            .onDisappear { editor.leaveWorkspace() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+                if (event.object as? NSWindow)?.identifier?.rawValue == "kivi-main" { editor.leaveWorkspace() }
+            }
+            .onChange(of: editor.result) { _, _ in copied = false }
+    }
+
+    private func column(_ title: String, text: Binding<String>, prompt: String, locked: Bool) -> some View {
+        VStack(alignment: .leading, spacing: KiviSpace.s8) {
+            Text(title).font(KiviTheme.mono(11)).frame(height: 18).foregroundStyle(title == "preview" ? KiviTheme.green : KiviTheme.muted)
+            KiviTextEditor(text: text, prompt: prompt).accessibilityLabel(title).padding(KiviSpace.s12).frame(minHeight: 125)
+                .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(title == "preview" ? KiviTheme.green.opacity(0.25) : KiviTheme.line))
+                .disabled(locked)
         }
     }
 }

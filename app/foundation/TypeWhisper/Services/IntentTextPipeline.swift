@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 enum IntentTextStyle: String, Codable, CaseIterable, Identifiable {
     case automatic, standard, conversation, document, literal
@@ -160,7 +161,11 @@ struct IntentProcessedText {
 @MainActor
 enum IntentDictationProcessor {
     static func process(_ raw: String, style: IntentTextStyle, dictionary: DictionaryService,
-                        useAPI: Bool = true, defaults: UserDefaults = .standard) async throws -> IntentProcessedText {
+                        useAPI: Bool = true, provider: CleanupProvider? = nil, inspection: UUID? = nil,
+                        fallback: CleanupProvider? = nil, stillEligible: () -> Bool = { true },
+                        defaults: UserDefaults = .standard,
+                        keyFor: (CleanupProvider) -> String? = { $0.savedKey() },
+                        send: @MainActor (URLRequest, String, CleanupProvider) async throws -> String = { try await KiviOpenAICleanup.send($0, text: $1, provider: $2) }) async throws -> IntentProcessedText {
         try Task.checkCancellation()
         guard style != .literal else { return .init(text: raw, steps: ["Literal"], usedAPI: false, correctionIDs: []) }
         var ids = Set<UUID>()
@@ -168,7 +173,69 @@ enum IntentDictationProcessor {
         var steps = text == raw ? [] : ["Preferred spellings"]
         let terms = dictionary.vocabularyForPrompt(limit: .max)
         var usedAPI = false
-        if useAPI, defaults.object(forKey: SelfCorrectionService.enabledKey) as? Bool ?? true,
+        let before = text
+        var applied = false
+        var reply: String?
+        var body: Data?
+        var outcome = "No request made"
+        var inspectedProvider = provider
+        if useAPI, let primary = provider, defaults.string(forKey: KiviOpenAICleanup.modeKey) == primary.rawValue {
+            var failures: [String] = []
+            var candidates = [primary]
+            if primary == .openAI, let fallback, fallback != primary { candidates.append(fallback) }
+            for candidate in candidates {
+                try Task.checkCancellation()
+                func permitted() -> Bool {
+                    stillEligible() && defaults.string(forKey: KiviOpenAICleanup.modeKey) == primary.rawValue &&
+                    (candidate == primary || KiviOpenAICleanup.fallback(defaults.string(forKey: KiviOpenAICleanup.fallbackKey)) == candidate)
+                }
+                guard permitted() else { break }
+                guard let key = keyFor(candidate) else {
+                    failures.append(candidate.name + " key missing")
+                    continue
+                }
+                guard let request = try? candidate.request(before, key: key) else {
+                    failures.append("Text outside cleanup limits")
+                    break
+                }
+                usedAPI = true
+                inspectedProvider = candidate
+                if inspection != nil { body = request.httpBody }
+                do {
+                    let result = try await send(request, before, candidate)
+                    try Task.checkCancellation()
+                    guard permitted() else { outcome = "Settings changed. Used local text."; break }
+                    reply = result
+                    guard IntentTextPipeline.preservesSpellings(before: before, after: result, terms: terms) else {
+                        outcome = "Reply skipped to protect your wording."
+                        break
+                    }
+                    outcome = result == before ? "No change" : "Cleanup applied"
+                    text = result
+                    applied = true
+                    steps.append(candidate.name + (candidate == primary ? " cleanup" : " fallback cleanup"))
+                    break
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch KiviOpenAICleanup.Failure.key {
+                    failures.append(candidate.name + " key rejected")
+                } catch let error as URLError {
+                    if error.code == .cancelled { throw CancellationError() }
+                    failures.append(candidate.name + " connection failed")
+                } catch KiviOpenAICleanup.Failure.unavailable {
+                    failures.append(candidate.name + " unavailable")
+                } catch {
+                    outcome = "Reply failed safety checks. Used local text."
+                    break
+                }
+            }
+            try Task.checkCancellation()
+            if !applied {
+                steps.append("Local cleanup fallback")
+                if outcome == "No request made" { outcome = "Used local text." }
+            }
+            outcome = (failures + [outcome]).joined(separator: ". ")
+        } else if useAPI, defaults.string(forKey: KiviOpenAICleanup.modeKey) == nil, defaults.object(forKey: SelfCorrectionService.enabledKey) as? Bool ?? true,
            SelfCorrectionService.hasRepairCue(text), let key = SelfCorrectionService.selectedKey {
             usedAPI = true
             let cleaned = try await SelfCorrectionService(apiKey: key, useGroq: SelfCorrectionService.groqSelected).clean(text)
@@ -182,6 +249,48 @@ enum IntentDictationProcessor {
             cleanup: IntentTextPipeline.enabled(IntentTextPipeline.cleanupKey, defaults: defaults),
             structure: IntentTextPipeline.enabled(IntentTextPipeline.structureKey, defaults: defaults), protectedTerms: terms)
         if cleaned != text { steps.append("Local cleanup / structure") }
+        if let inspection, let provider = inspectedProvider {
+            CleanupInspection.shared.finish(inspection, report: .init(provider: provider, before: before,
+                body: body, reply: reply, result: cleaned, outcome: outcome))
+        }
         return .init(text: cleaned, steps: steps, usedAPI: usedAPI, correctionIDs: ids)
+    }
+}
+
+/// One explicitly requested comparison. Never persists headers, keys, or audio.
+@MainActor final class CleanupInspection: ObservableObject {
+    static let shared = CleanupInspection()
+    struct Report {
+        let provider: CleanupProvider
+        let before: String
+        let body: Data?
+        let reply: String?
+        let result: String
+        let outcome: String
+    }
+    @Published private(set) var ticket: UUID?
+    @Published private(set) var report: Report?
+    private var expiration: Task<Void, Never>?
+
+    func arm() {
+        clear()
+        ticket = UUID()
+        expiration = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(600))
+            if !Task.isCancelled { self?.clear() }
+        }
+    }
+
+    func finish(_ id: UUID, report: Report) {
+        guard ticket == id else { return }
+        ticket = nil
+        self.report = report
+    }
+
+    func clear() {
+        expiration?.cancel()
+        expiration = nil
+        ticket = nil
+        report = nil
     }
 }

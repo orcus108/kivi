@@ -8,6 +8,27 @@ final class KiviEditLearningTests: XCTestCase {
         KiviEditSignals.signals(original: original, edited: edited).map(\.kind)
     }
 
+    func testInsightsUseHalfOpenPeriodAndSeparateUnknownsFromEdits() {
+        let start = Date(timeIntervalSince1970: 1000)
+        let end = start.addingTimeInterval(60)
+        let outcomes: [KiviTakeOutcome] = [
+            .init(date: start.addingTimeInterval(-1), destination: "Notes", ending: .edited),
+            .init(date: start, destination: "Notes", ending: .untouched),
+            .init(date: start, destination: "Notes", ending: .edited),
+            .init(date: start, destination: "Notes", ending: .discarded),
+            .init(date: start, destination: "Docs", ending: .unobservable),
+            .init(date: end, destination: "Docs", ending: .untouched)
+        ]
+        let result = KiviEditLearning.quality(outcomes, since: start, before: end)
+        XCTAssertEqual(result.overall.observed, 3)
+        XCTAssertEqual(result.overall.untouched, 1)
+        XCTAssertEqual(result.overall.edited, 1)
+        XCTAssertEqual(result.overall.discarded, 1)
+        XCTAssertEqual(result.overall.unobservable, 1)
+        XCTAssertNil(result.destinations.first { $0.destination == "Docs" }?.untouchedRate)
+        XCTAssertEqual(KiviEditLearning.quality(outcomes, before: end).overall.edited, 2)
+    }
+
     func testDetectsTrailingPeriodAndLowercaseStart() {
         XCTAssertEqual(kinds("The build is ready.", "the build is ready"), [.dropTrailingPeriod, .lowercaseStart])
         XCTAssertEqual(kinds("Sounds good.", "Sounds good"), [.dropTrailingPeriod])
@@ -75,6 +96,58 @@ final class KiviEditLearningTests: XCTestCase {
         XCTAssertTrue(current(defaults).isEmpty)
         XCTAssertEqual(KiviEditLearning.apply("Next.", destination: "ChatGPT.com", defaults: defaults).text, "Next")
         XCTAssertEqual(KiviEditLearning.apply("Next.", destination: "mail.google.com", defaults: defaults).text, "Next.")
+    }
+
+    func testWiderScopeNeedsIndependentEvidenceAndConsent() throws {
+        let suite = "KiviEditLearningTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for app in ["Notes", "Mail"] {
+            for _ in 0..<3 {
+                KiviEditLearning.record(destination: app, inserted: "Good.", final: "Good", ending: .edited, defaults: defaults)
+            }
+            if app == "Notes" {
+                let local = try XCTUnwrap(current(defaults).first)
+                XCTAssertFalse(local.allowsEverywhere)
+                XCTAssertNil(KiviEditLearning.adopt(local, everywhere: true, defaults: defaults))
+            }
+        }
+        let suggestion = try XCTUnwrap(current(defaults).first)
+        XCTAssertTrue(suggestion.allowsEverywhere)
+        XCTAssertEqual(suggestion.preview, "Good")
+        XCTAssertTrue(KiviEditLearning.rules(defaults).isEmpty)
+        let rule = try XCTUnwrap(KiviEditLearning.adopt(suggestion, everywhere: true, defaults: defaults))
+        XCTAssertTrue(current(defaults).isEmpty)
+        XCTAssertEqual(KiviEditLearning.apply("Hello.", destination: "Slack", defaults: defaults).ruleIDs, [rule.id])
+        XCTAssertEqual(KiviEditLearning.apply("Hello", destination: "Slack", defaults: defaults).ruleIDs, [])
+        XCTAssertEqual(KiviEditLearning.apply("Hello.", destination: nil, defaults: defaults).ruleIDs, [])
+        KiviEditLearning.remove(rule: rule.id, defaults: defaults)
+        XCTAssertEqual(KiviEditLearning.apply("Hello.", destination: "Slack", defaults: defaults).text, "Hello.")
+    }
+
+    func testEvidenceAttributesOnlyAppliedHabitsAndIsolatedReversals() throws {
+        let suite = "KiviEditLearningTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let rule = KiviHabitRule(kind: .dropTrailingPeriod, destination: "Notes", createdAt: Date(), editsAtApproval: 3)
+        KiviEditLearning.save([rule], KiviEditLearning.rulesKey, defaults)
+        func record(_ ending: KiviTakeEnding, _ final: String?, app: String = "Notes") {
+            KiviEditLearning.record(destination: app, inserted: "Ready", final: final, ending: ending,
+                                    appliedRuleIDs: [rule.id], defaults: defaults)
+        }
+        record(.untouched, "Ready")
+        record(.edited, "Ready.")
+        record(.edited, "Ready tomorrow.")
+        record(.discarded, nil)
+        record(.unobservable, nil)
+        record(.untouched, "Ready", app: "Mail")
+        KiviEditLearning.record(destination: "Notes", inserted: "Ready", final: nil, ending: .untouched, defaults: defaults)
+        let evidence = KiviEditLearning.evidence(for: rule, in: KiviEditLearning.outcomes(defaults))
+        XCTAssertEqual(evidence, .init(unchanged: 1, reversed: 1, otherEdits: 1, unclear: 2))
+        KiviEditLearning.forgetEvidence(defaults)
+        XCTAssertNil(KiviEditLearning.rules(defaults).first?.editsAtApproval)
+        XCTAssertEqual(KiviEditLearning.apply("Ready.", destination: "Notes", defaults: defaults).text, "Ready")
+        XCTAssertTrue(KiviEditLearning.outcomes(defaults).isEmpty)
     }
 
     func testVocabularyAppliesEverywhereAfterTwoTakes() throws {

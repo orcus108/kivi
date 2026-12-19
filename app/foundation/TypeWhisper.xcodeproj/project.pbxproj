@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5EA229719D73D10C7F0C48D1 /* KiviSessionWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 224406F5E2C816BB31AC991A /* KiviSessionWords.swift */; };
+		CEFFF363BE516625B42B029E /* KiviPhrasePattern.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8DF404B701FB0A981ECCB5C /* KiviPhrasePattern.swift */; };
+		21D82A0D11A6B6D9980BC8D6 /* KiviExactEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCB2952651071A0A94D966AE /* KiviExactEdit.swift */; };
 		CB16972B91F2F60203BA4BF3 /* KiviDoesForYouView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2614D1C33AE3D7500DED90 /* KiviDoesForYouView.swift */; };
 		C67F5DFD02254D760AB52205 /* KiviEditLearning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CF2B7620D52558E4D84C03E /* KiviEditLearning.swift */; };
 		EAB7FFB455916A5A3B96831D /* KiviNoticedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5EFE9C85261266B5D6762A /* KiviNoticedView.swift */; };
@@ -495,6 +498,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		224406F5E2C816BB31AC991A /* KiviSessionWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeWhisper/KiviUI/Services/KiviSessionWords.swift; sourceTree = SOURCE_ROOT; };
+		D8DF404B701FB0A981ECCB5C /* KiviPhrasePattern.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeWhisper/KiviUI/Services/KiviPhrasePattern.swift; sourceTree = SOURCE_ROOT; };
+		FCB2952651071A0A94D966AE /* KiviExactEdit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeWhisper/KiviUI/Services/KiviExactEdit.swift; sourceTree = SOURCE_ROOT; };
 		CF2614D1C33AE3D7500DED90 /* KiviDoesForYouView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeWhisper/KiviUI/Features/ForYou/KiviDoesForYouView.swift; sourceTree = SOURCE_ROOT; };
 		0CF2B7620D52558E4D84C03E /* KiviEditLearning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeWhisper/KiviUI/Services/KiviEditLearning.swift; sourceTree = SOURCE_ROOT; };
 		CA5EFE9C85261266B5D6762A /* KiviNoticedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypeWhisper/KiviUI/Features/ForYou/KiviNoticedView.swift; sourceTree = SOURCE_ROOT; };
@@ -1936,6 +1942,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5EA229719D73D10C7F0C48D1 /* KiviSessionWords.swift in Sources */,
+				CEFFF363BE516625B42B029E /* KiviPhrasePattern.swift in Sources */,
+				21D82A0D11A6B6D9980BC8D6 /* KiviExactEdit.swift in Sources */,
 				CB16972B91F2F60203BA4BF3 /* KiviDoesForYouView.swift in Sources */,
 				C67F5DFD02254D760AB52205 /* KiviEditLearning.swift in Sources */,
 				EAB7FFB455916A5A3B96831D /* KiviNoticedView.swift in Sources */,

@@ -257,7 +257,7 @@ final class TargetAppCorrectionLearningService: ObservableObject {
     private var latestDetectedValue: String?
     private var ignoredCurrentValue: String?
     private var provisionalMemories: [(key: String, memory: LearnedDictionaryCorrection)] = []
-    private var learnedPanel: KiviLearnedWordsPanel?
+    @Published private(set) var learningFeedbackVisible = false
     private var feedbackExpiry: Task<Void, Never>?
     private var candidateCache: [UUID: (original: String, edited: String, candidates: [CorrectionLearningCandidate])] = [:]
 
@@ -431,8 +431,7 @@ final class TargetAppCorrectionLearningService: ObservableObject {
 
     private func showLearnedFeedback() {
         guard !AppConstants.isRunningTests else { return }
-        if learnedPanel == nil { learnedPanel = KiviLearnedWordsPanel(service: self) }
-        learnedPanel?.showFeedback()
+        learningFeedbackVisible = true
         setLearningFeedbackHovered(false)
     }
 
@@ -442,13 +441,13 @@ final class TargetAppCorrectionLearningService: ObservableObject {
         feedbackExpiry = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled else { return }
-            self?.learnedPanel?.orderOut(nil)
+            self?.learningFeedbackVisible = false
         }
     }
 
     func hideLearningFeedback() {
         feedbackExpiry?.cancel()
-        learnedPanel?.orderOut(nil)
+        learningFeedbackVisible = false
     }
 
     private func persistDetectedEdits() {
@@ -487,7 +486,6 @@ final class TargetAppCorrectionLearningService: ObservableObject {
     private let reviewBeforeSaving: Bool
     private let dictionaryService: DictionaryService
     private var reviewExpiry: Task<Void, Never>?
-    private var reviewPanel: CorrectionLearningPanel?
 
     func dismissReview() {
         reviewExpiry?.cancel()
@@ -495,7 +493,6 @@ final class TargetAppCorrectionLearningService: ObservableObject {
         pendingCorrection = nil
         reviewedCorrections = []
         reviewMessage = nil
-        reviewPanel?.orderOut(nil)
         hideLearningFeedback()
     }
 
@@ -531,10 +528,6 @@ final class TargetAppCorrectionLearningService: ObservableObject {
     private func offerReview(_ suggestion: CorrectionSuggestion) {
         dismissReview()
         pendingCorrection = PendingCorrection(original: suggestion.original, replacement: suggestion.replacement)
-        if !AppConstants.isRunningTests {
-            if reviewPanel == nil { reviewPanel = CorrectionLearningPanel(service: self) }
-            reviewPanel?.showReview()
-        }
         let id = pendingCorrection?.id
         reviewExpiry = Task { @MainActor [weak self] in
             try? await Task.sleep(for: self?.reviewTimeout ?? .seconds(30))

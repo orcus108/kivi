@@ -27,13 +27,21 @@ enum IndicatorFeedbackPanelLayout {
         actionTitle: String? = nil,
         notchClosedWidth: CGFloat = 0,
         kiviNoSpeech: Bool = false,
+        showMicSettings: Bool = false,
         kiviInsertionRecovery: Bool = false
     ) -> FeedbackBody {
-        if style == .minimal && kiviInsertionRecovery {
+        if style == .minimal && kiviInsertionRecovery && !kiviNoSpeech {
             return FeedbackBody(width: 225, height: 75, lineLimit: 2)
         }
         if style == .minimal && kiviNoSpeech {
-            return FeedbackBody(width: 225, height: 82.5, lineLimit: 2)
+            // Account for the horizontal padding, waveform, icon and spacing of each action.
+            func measure(_ text: String) -> CGFloat {
+                ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width)
+            }
+            var width = 60 + measure(message ?? "")
+            if let actionTitle { width += 36 + measure(actionTitle) }
+            if showMicSettings { width += 36 + measure("Mic settings") }
+            return FeedbackBody(width: width, height: 44, lineLimit: 1)
         }
         let baseWidth: CGFloat
         switch style {
@@ -141,6 +149,7 @@ enum IndicatorFeedbackPanelLayout {
         feedbackMessage: String? = nil,
         feedbackActionTitle: String? = nil,
         kiviNoSpeech: Bool = false,
+        showMicSettings: Bool = false,
         kiviInsertionRecovery: Bool = false
     ) -> CGSize {
         guard isFeedbackInteractive else {
@@ -160,6 +169,7 @@ enum IndicatorFeedbackPanelLayout {
             actionTitle: feedbackActionTitle,
             notchClosedWidth: notchClosedWidth,
             kiviNoSpeech: kiviNoSpeech,
+            showMicSettings: showMicSettings,
             kiviInsertionRecovery: kiviInsertionRecovery
         )
         switch style {

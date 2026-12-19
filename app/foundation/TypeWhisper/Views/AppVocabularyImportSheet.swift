@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct AppVocabularyImportSheet: View {
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @StateObject private var model: AppVocabularyImportViewModel
     private let readFromAppOnAppear: Bool
     @State private var didReadInitialSource = false
@@ -171,14 +171,14 @@ struct SetupWizardImportLink: View {
         .font(.callout)
         .foregroundStyle(.secondary)
         .underline()
-        .sheet(isPresented: $isPresented) {
+        .kiviInline(isPresented: $isPresented) {
             SetupWizardImportDialog()
         }
     }
 }
 
 private struct SetupWizardImportDialog: View {
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @State private var detectedSources: [AppVocabularyImport.Source] = []
     @State private var selectedSource = AppVocabularyImport.Source.wisprFlow
     @State private var destination: AppVocabularyImport.Destination?

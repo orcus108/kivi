@@ -54,7 +54,7 @@ struct SpokenPunctuationSettingsSection: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .sheet(isPresented: $showPunctuationTestSheet) {
+        .kiviInline(isPresented: $showPunctuationTestSheet) {
             if let context = activePunctuationContext,
                let resolved = resolvedPunctuationStrategy(for: context) {
                 PunctuationVerificationSheet(
@@ -156,7 +156,7 @@ private struct PunctuationVerificationSheet: View {
     let scenarios: [PunctuationVerificationScenario]
     let onDecision: (PunctuationStrategy, PunctuationVerificationState) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {

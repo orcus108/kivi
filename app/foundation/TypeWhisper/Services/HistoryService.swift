@@ -1526,6 +1526,15 @@ extension HistoryService {
         try setKiviDeletionDate(nil, on: record)
     }
 
+    func hasRecentlyDeletedKiviTakes(now: Date = Date()) throws -> Bool {
+        let cutoff = Self.kiviTrashCutoff(now)
+        var query = FetchDescriptor<TranscriptionRecord>(predicate: #Predicate { record in
+            record.kiviDeletedAt.flatMap { $0 > cutoff } ?? false
+        })
+        query.fetchLimit = 1
+        return try !modelContext.fetch(query).isEmpty
+    }
+
     func recentlyDeletedKiviTakes(now: Date = Date()) throws -> [Take] {
         try purgeExpiredKiviTrash(now: now)
         let descriptor = FetchDescriptor<TranscriptionRecord>(

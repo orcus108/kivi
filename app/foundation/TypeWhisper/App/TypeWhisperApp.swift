@@ -119,107 +119,6 @@ struct SettingsManagedAppWindowScene: Scene {
     }
 }
 
-struct SetupManagedAppWindowScene: Scene {
-    let content: AnyView
-
-    var body: some Scene {
-        Window(String(localized: "TypeWhisper Setup"), id: "setup") {
-            content
-                .disablesManagedAppWindowRestoration()
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-        .defaultSize(width: 820, height: 560)
-    }
-}
-
-struct HistoryManagedAppWindowScene: Scene {
-    let content: AnyView
-
-    var body: some Scene {
-        Window(String(localized: "History"), id: "history") {
-            content
-                .disablesManagedAppWindowRestoration()
-        }
-        .windowResizability(.contentMinSize)
-        .defaultSize(width: 1180, height: 760)
-    }
-}
-
-struct ErrorLogManagedAppWindowScene: Scene {
-    let content: AnyView
-
-    var body: some Scene {
-        Window(String(localized: "Error Log"), id: "errors") {
-            content
-                .disablesManagedAppWindowRestoration()
-        }
-        .windowResizability(.contentMinSize)
-        .defaultSize(width: 500, height: 400)
-    }
-}
-
-@MainActor
-protocol ManagedAppWindowSceneConfiguration {
-    associatedtype SettingsScene: Scene
-    associatedtype SetupScene: Scene
-    associatedtype HistoryScene: Scene
-    associatedtype ErrorLogScene: Scene
-
-    static func settings(content: AnyView) -> SettingsScene
-    static func setup(content: AnyView) -> SetupScene
-    static func history(content: AnyView) -> HistoryScene
-    static func errorLog(content: AnyView) -> ErrorLogScene
-}
-
-enum LegacyManagedAppWindowSceneConfiguration: ManagedAppWindowSceneConfiguration {
-    static func settings(content: AnyView) -> some Scene {
-        SettingsManagedAppWindowScene(content: content)
-    }
-
-    static func setup(content: AnyView) -> some Scene {
-        SetupManagedAppWindowScene(content: content)
-    }
-
-    static func history(content: AnyView) -> some Scene {
-        HistoryManagedAppWindowScene(content: content)
-    }
-
-    static func errorLog(content: AnyView) -> some Scene {
-        ErrorLogManagedAppWindowScene(content: content)
-    }
-}
-
-@available(macOS 15.0, *)
-struct SuppressedManagedAppWindowScene<Content: Scene>: Scene {
-    let content: Content
-
-    var body: some Scene {
-        content
-            .defaultLaunchBehavior(.suppressed)
-            .restorationBehavior(.disabled)
-    }
-}
-
-@available(macOS 15.0, *)
-enum SuppressedManagedAppWindowSceneConfiguration: ManagedAppWindowSceneConfiguration {
-    static func settings(content: AnyView) -> some Scene {
-        SettingsManagedAppWindowScene(content: content)
-    }
-
-    static func setup(content: AnyView) -> some Scene {
-        SuppressedManagedAppWindowScene(content: SetupManagedAppWindowScene(content: content))
-    }
-
-    static func history(content: AnyView) -> some Scene {
-        SuppressedManagedAppWindowScene(content: HistoryManagedAppWindowScene(content: content))
-    }
-
-    static func errorLog(content: AnyView) -> some Scene {
-        SuppressedManagedAppWindowScene(content: ErrorLogManagedAppWindowScene(content: content))
-    }
-}
-
 enum MenuBarIconState {
     static func isRecordingActive(
         dictationState: DictationViewModel.State,
@@ -388,7 +287,7 @@ enum MenuBarLogoMarkImage {
 
 }
 
-struct TypeWhisperApp<WindowConfiguration: ManagedAppWindowSceneConfiguration>: App {
+struct TypeWhisperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @AppStorage(UserDefaultsKeys.showMenuBarIcon) private var showMenuBarIcon = true
     var body: some Scene {
@@ -427,10 +326,7 @@ struct TypeWhisperApp<WindowConfiguration: ManagedAppWindowSceneConfiguration>: 
 
         }
 
-        WindowConfiguration.settings(content: AnyView(settingsContent))
-        WindowConfiguration.setup(content: AnyView(setupContent))
-        WindowConfiguration.history(content: AnyView(historyContent))
-        WindowConfiguration.errorLog(content: AnyView(errorLogContent))
+        SettingsManagedAppWindowScene(content: AnyView(settingsContent))
     }
 
     @ViewBuilder
@@ -445,33 +341,6 @@ struct TypeWhisperApp<WindowConfiguration: ManagedAppWindowSceneConfiguration>: 
     @ViewBuilder
     private var settingsContent: some View {
         if AppConstants.isRunningTests { EmptyView() } else { KiviRootHost() }
-    }
-
-    @ViewBuilder
-    private var setupContent: some View {
-        if AppConstants.isRunningTests {
-            EmptyView()
-        } else {
-            SetupWizardView()
-        }
-    }
-
-    @ViewBuilder
-    private var historyContent: some View {
-        if AppConstants.isRunningTests {
-            EmptyView()
-        } else {
-            HistoryView()
-        }
-    }
-
-    @ViewBuilder
-    private var errorLogContent: some View {
-        if AppConstants.isRunningTests {
-            EmptyView()
-        } else {
-            ErrorLogView()
-        }
     }
 
     init() {
@@ -516,7 +385,12 @@ final class ManagedAppWindowOpener {
     var openWindow: OpenWindowAction?
 
     func open(id: String) {
-        open(id: id, remainingAttempts: 10)
+        switch id {
+        case "setup": KiviNavigation.shared.push(.setup, "setup") { SetupWizardView() }
+        case "history": KiviNavigation.shared.push(.history, "history") { HistoryView() }
+        case "errors": KiviNavigation.shared.push(.errors, "error log") { ErrorLogView() }
+        default: open(id: "settings", remainingAttempts: 10)
+        }
     }
 
     private func open(id: String, remainingAttempts: Int) {
@@ -559,7 +433,7 @@ final class ManagedAppWindowOpener {
 
     private func managedWindow(id: String) -> NSWindow? {
         NSApp.windows.first(where: {
-            $0.identifier?.rawValue.localizedCaseInsensitiveContains(id) == true
+            ($0.identifier?.rawValue == "kivi-main" && id == "settings") || $0.identifier?.rawValue.localizedCaseInsensitiveContains(id) == true
         })
     }
 
@@ -650,6 +524,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         ])
     }
 
+    // Closing the workspace or hiding the recording indicator must leave
+    // the menu bar and global dictation shortcuts available.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.registerDefaultUserDefaults()
 
@@ -703,6 +581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         }
         ServiceContainer.shared.hotkeyService.onUndoLastDictation = {
             DictationViewModel.shared.undoLastDictation()
+        }
+        ServiceContainer.shared.hotkeyService.onKiviEdit = {
+            IntentSelectionEditor.shared.invoke()
         }
         ServiceContainer.shared.hotkeyService.onRestoreRawTranscript = {
             DictationViewModel.shared.restoreRawTranscript()
@@ -822,7 +703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
 
     private func isManagedWindow(_ window: NSWindow) -> Bool {
         if let identifier = window.identifier?.rawValue.lowercased() {
-            if identifier.contains("settings")
+            if identifier == "kivi-main" || identifier.contains("settings")
                 || identifier.contains("setup")
                 || identifier.contains("history")
                 || identifier.contains("errors") {

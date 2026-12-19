@@ -650,8 +650,8 @@ final class DictionaryService: ObservableObject {
         }
     }
 
-    func getTermsForPrompt(providerId: String?) -> String? {
-        let terms = enabledTerms()
+    func getTermsForPrompt(providerId: String?, sessionWords: [String] = []) -> String? {
+        let terms = sessionWords + enabledTerms()
         guard !terms.isEmpty else { return nil }
 
         guard let providerId,
@@ -675,8 +675,8 @@ final class DictionaryService: ObservableObject {
         return PluginDictionaryTerms.prompt(from: terms, budget: budget)
     }
 
-    func getTermHints(providerId: String?) -> [PluginDictionaryTermHint] {
-        let hints = enabledTermHints()
+    func getTermHints(providerId: String?, sessionWords: [String] = []) -> [PluginDictionaryTermHint] {
+        let hints = sessionWords.map { PluginDictionaryTermHint(text: $0) } + enabledTermHints()
         guard !hints.isEmpty else { return [] }
 
         guard let providerId,

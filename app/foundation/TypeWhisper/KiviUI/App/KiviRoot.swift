@@ -70,13 +70,9 @@ final class KiviWindowConfiguratorView: NSView {
 }
 
 struct RootView: View {
+    @ObservedObject private var navigation = KiviNavigation.shared
     @EnvironmentObject var model: AppModel
     @State private var accountMenuVisible = false
-    @State private var inviteVisible = false
-    @State private var inviteCopyStatus: String?
-    @FocusState private var inviteButtonFocused: Bool
-    @FocusState private var inviteCopyFocused: Bool
-    private static let inviteLink = "https://github.com/orcus108/kivi"
     @FocusState private var accountButtonFocused: Bool
     @FocusState private var accountMenuFocus: String?
     @State private var sidebarVisible = true
@@ -92,38 +88,45 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             windowHeader
-            KiviPendingRecoveryBar(dictation: model.services.dictationViewModel)
             HStack(spacing: 0) {
-                sidebar.frame(width: sidebarVisible ? 264 : 76)
+                if model.page != .settings && navigation.showsSidebar {
+                    sidebar.frame(width: sidebarVisible ? 264 : 76)
+                }
                 ZStack(alignment: .topLeading) {
                     KiviBackground()
-                    ZStack(alignment: .topLeading) {
-                        Group {
-                            switch model.page {
-                            case .record: RecordPage(searchEnabled: !accountMenuVisible)
-                            case .talk: KiviTalkPage(conversation: model.talk)
-                            case .insights: InsightsPage(history: model.services.historyService)
-                            case .dictionary: DictionaryPage()
-                            case .shortcuts: ShortcutsPage()
-                            case .styles: StylesPage()
-                            case .settings: SettingsPage()
+                    if let entry = navigation.path.last {
+                        entry.content
+                            .id(String(describing: entry.destination))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            Group {
+                                switch model.page {
+                                case .record: RecordPage(searchEnabled: !accountMenuVisible)
+                                case .talk: KiviTalkPage(conversation: model.talk)
+                                case .insights: InsightsPage(history: model.services.historyService)
+                                case .dictionary: DictionaryPage()
+                                case .shortcuts: ShortcutsPage()
+                                case .styles: StylesPage()
+                                case .settings: SettingsPage()
+                                }
                             }
+                            .id(model.page)
+                            // The new page rises in as its sections follow (`kiviReveal`); the old one simply fades, quicker.
+                            .transition(reducePageMotion ? .identity : .asymmetric(
+                                insertion: .opacity.combined(with: .offset(y: 8)),
+                                removal: .opacity.animation(.easeOut(duration: 0.1))
+                            ))
                         }
-                        .id(model.page)
-                        // The new page rises in as its sections follow (`kiviReveal`); the old one simply fades, quicker.
-                        .transition(reducePageMotion ? .identity : .asymmetric(
-                            insertion: .opacity.combined(with: .offset(y: 8)),
-                            removal: .opacity.animation(.easeOut(duration: 0.1))
-                        ))
-                    }
-                    .animation(reducePageMotion ? nil : KiviMotion.out(0.28), value: model.page)
-                    if let take = model.selectedTake {
-                        TakeDetail(take: take).id(take.id).frame(width: 430).frame(maxHeight: .infinity)
-                            .background(KiviBackground()).overlay(alignment: .leading) { Rectangle().fill(KiviTheme.line).frame(width: 1) }
-                            // Shadow cast by a plain shape, so sliding the panel doesn't re-derive it from every subview.
-                            .background { Rectangle().fill(KiviTheme.background).shadow(color: .black.opacity(0.18), radius: 18, x: -4) }
-                            .transition(KiviMotion.trailingDrawer(reduce: reducePageMotion))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing).zIndex(5)
+                        .animation(reducePageMotion ? nil : KiviMotion.out(0.28), value: model.page)
+                        if let take = model.selectedTake {
+                            TakeDetail(take: take).id(take.id).frame(width: 430).frame(maxHeight: .infinity)
+                                .background(KiviBackground()).overlay(alignment: .leading) { Rectangle().fill(KiviTheme.line).frame(width: 1) }
+                                // Shadow cast by a plain shape, so sliding the panel doesn't re-derive it from every subview.
+                                .background { Rectangle().fill(KiviTheme.background).shadow(color: .black.opacity(0.18), radius: 18, x: -4) }
+                                .transition(KiviMotion.trailingDrawer(reduce: reducePageMotion))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing).zIndex(5)
+                        }
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -178,6 +181,15 @@ struct RootView: View {
                     // A replacement message swaps in place rather than re-entering the whole pill.
                     Text(toast).font(KiviType.footnote).id(toast)
                         .transition(reducePageMotion ? .opacity : .opacity.combined(with: .offset(y: 4)))
+                    if model.resetUndo != nil {
+                        Button("undo") { model.undoStyleReset() }.buttonStyle(KiviButton(.quiet, size: .small))
+                    }
+                    if let take = model.lastTrashed {
+                        Button("undo") {
+                            do { try model.history.restore(take); model.notify("take restored") }
+                            catch { model.notify("couldn’t restore · try recently deleted") }
+                        }.buttonStyle(KiviButton(.quiet, size: .small))
+                    }
                     IconButton(icon: "xmark", label: "dismiss") { model.toast = nil }
                 }
                     .padding(.leading, KiviSpace.s16).padding(.trailing, KiviSpace.s6).padding(.vertical, KiviSpace.s4)
@@ -197,9 +209,9 @@ struct RootView: View {
         }
         .overlay(alignment: .bottomLeading) {
             ZStack(alignment: .bottomLeading) {
-                if accountMenuVisible || inviteVisible {
-                    Color.clear.contentShape(Rectangle()).onTapGesture { closeSidebarPanel() }
-                        .background(KiviEscapeCapture(enabled: !model.showWelcome, onEscape: closeSidebarPanel))
+                if accountMenuVisible {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { closeAccountMenu() }
+                        .background(KiviEscapeCapture(enabled: !model.showWelcome, onEscape: closeAccountMenu))
                 }
                 ZStack(alignment: .bottomLeading) {
                     if accountMenuVisible {
@@ -211,20 +223,12 @@ struct RootView: View {
                 }
                 .allowsHitTesting(accountMenuVisible)
                 .padding(.leading, KiviSpace.s16).padding(.bottom, 76)
-                if inviteVisible {
-                    invitePanel
-                        .frame(width: 232)
-                        .padding(.leading, KiviSpace.s16).padding(.bottom, 117)
-                        .transition(KiviMotion.popover(from: .bottomLeading, reduce: reducePageMotion))
-                }
             }
         }
         .onChange(of: accountMenuVisible) { if accountMenuVisible { accountMenuFocus = "incognito" } }
-        .onChange(of: inviteVisible) { inviteCopyFocused = inviteVisible }
         .onChange(of: sidebarVisible) {
             if !sidebarVisible {
                 accountMenuVisible = false
-                inviteVisible = false
             }
         }
         .overlay {
@@ -248,18 +252,36 @@ struct RootView: View {
             guard let window = notification.object as? NSWindow, window.identifier?.rawValue == "kivi-main" else { return }
             windowIsFullScreen = false
         }
-        .onChange(of: model.page) { model.selectedTake = nil; visibleNavLabel = nil; accountMenuVisible = false; inviteVisible = false }
+        .onChange(of: navigation.current) { _, _ in
+            accountMenuVisible = false
+            visibleNavLabel = nil
+        }
+        .onChange(of: model.page) { model.selectedTake = nil; visibleNavLabel = nil; accountMenuVisible = false }
         .environment(\.kiviReduceMotion, model.saved.reduceMotion)
     }
     // The header and navigation share one continuous outer surface.
     private var windowHeader: some View {
         HStack(spacing: 0) {
+            if let entry = navigation.path.last {
+                let parent = navigation.path.dropLast().last?.title ?? model.page.title
+                Button { navigation.back() } label: { Label(parent, systemImage: "chevron.left") }
+                    .buttonStyle(KiviButton(.quiet, size: .small))
+                    .keyboardShortcut("[", modifiers: .command)
+                Text(" /  " + entry.title).font(KiviType.body).foregroundStyle(KiviTheme.muted)
+                if entry.destination != .editor && entry.destination != .recovery {
+                    Button("back") { navigation.back() }.keyboardShortcut(.cancelAction).frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+                }
+            } else if model.page == .settings {
+                Button { model.page = model.previousPage } label: { Label("back to Kivi", systemImage: "chevron.left") }
+                    .buttonStyle(KiviButton(.quiet, size: .small))
+            } else {
             IconButton(icon: "sidebar.left", label: sidebarVisible ? "collapse sidebar" : "expand sidebar") {
                 withAnimation(reducePageMotion ? nil : .timingCurve(0.22, 0.8, 0.25, 1, duration: 0.42)) {
                     sidebarVisible.toggle()
                 }
             }
             .accessibilityValue(sidebarVisible ? "expanded" : "collapsed")
+            }
             Spacer(minLength: 0)
         }
         .padding(.leading, windowIsFullScreen ? 24 : 98)
@@ -278,16 +300,14 @@ struct RootView: View {
             nav(.talk)
             nav(.insights); nav(.dictionary); nav(.shortcuts); nav(.styles)
             Spacer()
-            inviteButton
             Rectangle().fill(KiviTheme.line).frame(height: 1).padding(.horizontal, sidebarVisible ? 16 : 10)
             Button {
                 sidebarVisible = true
-                inviteVisible = false
                 accountMenuVisible = true
             } label: {
                 HStack(spacing: 10) {
-                    Text("v").font(KiviType.captionStrong).foregroundStyle(KiviTheme.background)
-                        .frame(width: 22, height: 22).background(KiviTheme.green, in: Circle())
+                    Image(systemName: "gearshape").font(.system(size: 16)).foregroundStyle(KiviTheme.muted)
+                        .frame(width: 22, height: 22)
                         .overlay(alignment: .bottomTrailing) {
                             if !sidebarVisible && model.incognito {
                                 Circle().fill(KiviTheme.green).frame(width: 6, height: 6)
@@ -296,7 +316,7 @@ struct RootView: View {
                             }
                         }
                     if sidebarVisible {
-                        Text("Vedant Misra").font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.ink.opacity(0.85)).lineLimit(1)
+                        Text("settings").font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.ink.opacity(0.85)).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                     if sidebarVisible && model.incognito {
@@ -311,94 +331,12 @@ struct RootView: View {
             }
             .buttonStyle(KiviAccountRowStyle(focused: accountButtonFocused, selected: accountMenuVisible))
             .focused($accountButtonFocused).focusEffectDisabled()
-            .accessibilityLabel(model.incognito ? "account menu, incognito on" : "account menu")
+            .accessibilityLabel(model.incognito ? "settings, incognito on" : "settings")
             .accessibilityValue(accountMenuVisible ? "expanded" : "collapsed")
             .help("Incognito and settings")
             .padding(.horizontal, 14).padding(.vertical, KiviSpace.s16) // 14 + 10 keeps footer text on the nav labels’ edge
         }
     }
-    private var inviteButton: some View {
-        Button {
-            sidebarVisible = true
-            accountMenuVisible = false
-            inviteCopyStatus = nil
-            inviteVisible = true
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "person.badge.plus")
-                    .font(.system(size: 14))
-                    .foregroundStyle(KiviTheme.muted)
-                    .frame(width: 22)
-                if sidebarVisible {
-                    Text("Invite friends")
-                        .font(KiviType.footnoteStrong)
-                        .foregroundStyle(KiviTheme.ink.opacity(0.85))
-                    Spacer(minLength: 0)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: sidebarVisible ? .leading : .center)
-            .frame(height: 38)
-            .padding(.horizontal, 10)
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(KiviAccountRowStyle(focused: inviteButtonFocused, selected: inviteVisible))
-        .focused($inviteButtonFocused).focusEffectDisabled()
-        .accessibilityLabel("Invite friends")
-        .accessibilityValue(inviteVisible ? "expanded" : "collapsed")
-        .help("Invite friends")
-        .padding(.horizontal, 14).padding(.bottom, KiviSpace.s8) // aligned with nav labels
-    }
-
-    private var invitePanel: some View {
-        VStack(alignment: .leading, spacing: KiviSpace.s12) {
-            VStack(alignment: .leading, spacing: KiviSpace.s8) {
-                Text("Know someone who’d rather talk than type? Send them Kivi!")
-                    .font(KiviType.body)
-                    .foregroundStyle(KiviTheme.ink)
-                Text("Get a free month of Kivi Pro when a friend starts using Kivi.")
-                    .font(KiviType.footnote)
-                    .foregroundStyle(KiviTheme.muted)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Button {
-                let pasteboard = NSPasteboard.general
-                pasteboard.clearContents()
-                if pasteboard.setString(Self.inviteLink, forType: .string) {
-                    inviteCopyStatus = "Copied"
-                } else {
-                    inviteCopyStatus = "Couldn’t copy. Try again."
-                }
-            } label: {
-                Label(inviteCopyStatus == "Copied" ? "Copied" : "Copy invite link",
-                      systemImage: inviteCopyStatus == "Copied" ? "checkmark" : "link")
-                    .font(KiviType.footnoteStrong)
-                    .foregroundStyle(KiviTheme.green)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 34)
-                    .padding(.horizontal, KiviSpace.s8)
-                    .background(KiviTheme.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-            }
-            .buttonStyle(KiviAccountRowStyle(focused: inviteCopyFocused))
-            .focused($inviteCopyFocused).focusEffectDisabled()
-            if let inviteCopyStatus, inviteCopyStatus != "Copied" {
-                Text(inviteCopyStatus).font(KiviType.caption).foregroundStyle(KiviTheme.ink)
-            }
-        }
-        .padding(KiviSpace.s12)
-        .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(KiviTheme.line))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-    }
-
-    private func closeSidebarPanel() {
-        if inviteVisible {
-            inviteVisible = false
-            inviteButtonFocused = true
-        } else {
-            closeAccountMenu()
-        }
-    }
-
     private func closeAccountMenu() {
         accountMenuVisible = false
         accountButtonFocused = true
@@ -461,7 +399,7 @@ struct RootView: View {
             HStack(spacing: 0) {
                 Image(systemName: page.icon)
                     .font(.system(size: 16))
-                    .foregroundStyle(model.page == page || hoveredNav == page ? KiviTheme.green : KiviTheme.muted)
+                    .foregroundStyle((model.page == page && navigation.current == nil) || hoveredNav == page ? KiviTheme.green : KiviTheme.muted)
                     .frame(width: 18, height: 40)
                     .padding(.leading, 29).padding(.trailing, 9) // centres the icon in the 76 pt collapsed rail
                     .fixedSize()
@@ -475,7 +413,7 @@ struct RootView: View {
             .clipped()
             // Outside the clip, so the pill can travel across rows as it moves to the new page.
             .background {
-                if model.page == page {
+                if model.page == page && navigation.current == nil {
                     RoundedRectangle(cornerRadius: 7, style: .continuous).fill(KiviTheme.green.opacity(0.10))
                         .matchedGeometryEffect(id: "nav-pill", in: navSpace)
                 }
@@ -573,7 +511,7 @@ struct KiviEscapeCapture: NSViewRepresentable {
     var enabled: Bool
     var onEscape: () -> Void
     func makeNSView(context: Context) -> CaptureView { CaptureView() }
-    func updateNSView(_ view: CaptureView, context: Context) { view.enabled = enabled; view.onEscape = onEscape }
+    func updateNSView(_ view: CaptureView, context: Context) { view.enabled = enabled && context.environment.isEnabled; view.onEscape = onEscape }
     static func dismantleNSView(_ view: CaptureView, coordinator: ()) { view.removeMonitor() }
 
     final class CaptureView: NSView {
@@ -593,5 +531,109 @@ struct KiviEscapeCapture: NSViewRepresentable {
             }
         }
         func removeMonitor() { if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil }
+    }
+}
+
+private struct KiviDismissKey: EnvironmentKey {
+    static var defaultValue: () -> Void { {} }
+}
+extension EnvironmentValues {
+    var kiviDismiss: () -> Void {
+        get { self[KiviDismissKey.self] }
+        set { self[KiviDismissKey.self] = newValue }
+    }
+}
+
+/// Present above the workspace even when invoked from a small settings row.
+@MainActor final class KiviInlineHost: ObservableObject {
+    static let shared = KiviInlineHost()
+    struct Layer: Identifiable {
+        let id: UUID
+        let content: AnyView
+    }
+    @Published var layers: [Layer] = []
+    func remove(_ id: UUID) {
+        guard layers.contains(where: { $0.id == id }) else { return }
+        layers.removeAll { $0.id == id }
+    }
+}
+
+private struct KiviInlineModifier<Detail: View>: ViewModifier {
+    @Binding var presented: Bool
+    let onDismiss: (() -> Void)?
+    let detail: () -> Detail
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content.onChange(of: presented, initial: true) { old, visible in
+            let host = KiviInlineHost.shared
+            host.remove(id)
+            if visible {
+                let binding = $presented
+                host.layers.append(.init(id: id, content: AnyView(
+                    detail().environment(\.kiviDismiss, { binding.wrappedValue = false })
+                )))
+            } else if old { onDismiss?() }
+        }.onDisappear { KiviInlineHost.shared.remove(id) }
+    }
+}
+
+extension View {
+    func kiviInline<Detail: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
+                                  @ViewBuilder content: @escaping () -> Detail) -> some View {
+        modifier(KiviInlineModifier(presented: isPresented, onDismiss: onDismiss, detail: content))
+    }
+
+    func kiviInline<Item: Identifiable, Detail: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
+                                                      @ViewBuilder content: @escaping (Item) -> Detail) -> some View {
+        kiviInline(isPresented: Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } }),
+                   onDismiss: onDismiss) {
+            if let value = item.wrappedValue { content(value) }
+        }
+    }
+}
+
+/// Preserve each action's existing validation and cancellation handler. Only
+/// Cancel gets a keyboard shortcut, so Return never confirms a deletion.
+private struct KiviConfirmationAction: PrimitiveButtonStyle {
+    @Environment(\.kiviDismiss) private var dismiss
+    func makeBody(configuration: Configuration) -> some View {
+        let action = Button {
+            configuration.trigger()
+            dismiss()
+        } label: {
+            configuration.label
+        }.buttonStyle(KiviButton(configuration.role == .destructive ? .destructive : .secondary))
+        if configuration.role == .cancel { action.keyboardShortcut(.cancelAction) }
+        else { action }
+    }
+}
+
+extension View {
+    func kiviConfirmation<Actions: View, Message: View>(
+        _ title: String, isPresented: Binding<Bool>,
+        @ViewBuilder actions: @escaping () -> Actions,
+        @ViewBuilder message: @escaping () -> Message
+    ) -> some View {
+        kiviInline(isPresented: isPresented) {
+            VStack(alignment: .leading, spacing: KiviSpace.s20) {
+                Text(title).font(KiviTheme.serif(30))
+                message().font(KiviType.body).foregroundStyle(KiviTheme.muted).textSelection(.enabled)
+                HStack(spacing: KiviSpace.s12) { actions() }.buttonStyle(KiviConfirmationAction())
+            }
+            .foregroundStyle(KiviTheme.ink).frame(maxWidth: 540, alignment: .leading).padding(KiviSpace.s32)
+        }
+    }
+
+    func kiviConfirmation<Item, Actions: View, Message: View>(
+        _ title: String, isPresented: Binding<Bool>, presenting item: Item?,
+        @ViewBuilder actions: @escaping (Item) -> Actions,
+        @ViewBuilder message: @escaping (Item) -> Message
+    ) -> some View {
+        kiviConfirmation(title, isPresented: isPresented) {
+            if let item { actions(item) }
+        } message: {
+            if let item { message(item) }
+        }
     }
 }

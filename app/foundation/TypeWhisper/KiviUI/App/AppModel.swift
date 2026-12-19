@@ -52,7 +52,7 @@ extension Take {
 
 enum Page: String, CaseIterable {
     case record, talk, insights, dictionary, shortcuts, styles, settings
-    var title: String { self == .record ? "home" : self == .talk ? "chat" : rawValue }
+    var title: String { self == .record ? "home" : self == .talk ? "chat" : self == .shortcuts ? "phrases" : rawValue }
     var icon: String { switch self { case .record: "house"; case .talk: "bubble.left"; case .insights: "chart.bar.xaxis"; case .dictionary: "sparkle"; case .shortcuts: "bolt"; case .styles: "line.diagonal"; case .settings: "gearshape" } }
 }
 
@@ -95,11 +95,20 @@ enum Page: String, CaseIterable {
 @MainActor final class AppModel: ObservableObject {
     static let shared = AppModel()
     @Published var saved = SavedState()
+    var previousPage: Page = .record
+    @Published var insightPeriod: KiviInsightPeriod = .week
+    @Published var takeCopies: [UUID: String] = [:]
+    var resetUndo: (before: KiviStyleConfiguration, after: KiviStyleConfiguration)?
+    @Published var lastTrashed: Take?
     @Published var page: Page = .record {
         didSet {
+            KiviNavigation.shared.clear()
+            if page == .settings && oldValue != .settings { previousPage = oldValue }
             if page == .record && oldValue != .record { advanceGreeting() }
         }
     }
+    @Published var previousPads: [String] = []
+    @Published var padText = ""
     @Published var showWelcome = false
     let writing = KiviDraftStore()
     lazy var talk: KiviTalkConversation = {
@@ -191,6 +200,11 @@ enum Page: String, CaseIterable {
         refreshShortcuts()
         return true
     }
+    @discardableResult func trash(_ take: Take) -> Bool {
+        guard deleteTake(take.id) else { return false }
+        lastTrashed = take
+        return true
+    }
     @discardableResult func deleteTake(_ id: UUID) -> Bool {
         do {
             try history.delete(id: id)
@@ -213,7 +227,7 @@ enum Page: String, CaseIterable {
             return true
         } catch { notify("Could not save: \(error.localizedDescription)"); return false }
     }
-    func notify(_ message: String) { toast = message; scheduleToastDismissal(after: 6) }
+    func notify(_ message: String) { lastTrashed = nil; resetUndo = nil; toast = message; scheduleToastDismissal(after: 6) }
     /// Hovering pauses dismissal; leaving gives a short, fresh window to finish reading.
     func holdToast(_ hovering: Bool) {
         guard toast != nil else { return }
@@ -267,14 +281,9 @@ enum Page: String, CaseIterable {
     func saveStyle(_ style: WritingStyle, app: String?) {
         var config = KiviStyleRouter.load()
         config.styles = saved.styles; config.overrides = saved.appOverrides
-        if let app {
-            config.assign(app, to: style.id)
-            if style.rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (style.usesGroupTone == true || config.group(for: app)?.mode == style.mode) {
-                config.reset(app)
-            } else { config.overrides[app] = style; config.enabled.insert("app:" + app) }
-        } else { config.upsert(style); config.enabled.insert(style.id) }
+        config.applyDraft(style, app: app)
         storeStyles(config)
-        notify("style saved · applies locally to future dictation")
+        notify("style saved for previews")
     }
     func deleteStyleGroup(_ id: String) {
         var config = KiviStyleRouter.load(); config.styles = saved.styles; config.overrides = saved.appOverrides
@@ -282,12 +291,23 @@ enum Page: String, CaseIterable {
     }
     func resetAppStyle(_ app: String) {
         var config = KiviStyleRouter.load(); config.styles = saved.styles; config.overrides = saved.appOverrides
+        let before = config
         config.reset(app); storeStyles(config)
+        notify(app + " now uses group rules")
+        resetUndo = (before, config)
+    }
+    func undoStyleReset() {
+        guard let prior = resetUndo, KiviStyleRouter.load() == prior.after else {
+            notify("Styles changed since the reset. Nothing was overwritten.")
+            return
+        }
+        storeStyles(prior.before)
+        notify("app rules restored")
     }
     func applyStyle(_ style: WritingStyle) { openEditor(); IntentSelectionEditor.shared.instruction = "Rewrite in a \(style.mode) style. \(style.rules) Preserve all facts, names and numbers." }
     private func updatePrivacy() {
         privacy.setActive(incognito)
-        if incognito { services.dictationViewModel.kiviMarkPrivateSession(); services.targetAppCorrectionLearningService.stopDetection() }
+        if incognito { KiviSessionWords.shared.clear(); services.dictationViewModel.kiviMarkPrivateSession(); services.targetAppCorrectionLearningService.stopDetection() }
     }
     func exportHistory() {
         let panel = NSSavePanel(); panel.nameFieldStringValue = "kivi-history.txt"
@@ -302,9 +322,28 @@ enum Page: String, CaseIterable {
 
 struct KiviRootHost: View {
     @StateObject private var model = AppModel.shared
+    @ObservedObject private var inline = KiviInlineHost.shared
     var body: some View {
-        RootView().environmentObject(model)
-            .preferredColorScheme(model.showWelcome ? .light : (model.saved.appearance == "system" ? nil : model.saved.appearance == "light" ? .light : .dark))
+        ZStack {
+            RootView()
+                .overlay(alignment: .bottomTrailing) {
+                    KiviLearningFeedback(service: model.services.targetAppCorrectionLearningService).padding(20)
+                }
+                .disabled(!inline.layers.isEmpty)
+                .accessibilityHidden(!inline.layers.isEmpty)
+            ForEach(inline.layers) { layer in
+                ZStack {
+                    KiviTheme.background.ignoresSafeArea()
+                    ViewThatFits(in: .vertical) {
+                        layer.content
+                        ScrollView { layer.content }
+                    }
+                }
+                .disabled(layer.id != inline.layers.last?.id)
+                .accessibilityHidden(layer.id != inline.layers.last?.id)
+            }
+        }.environmentObject(model)
+            .preferredColorScheme((model.saved.appearance == "system" ? nil : model.saved.appearance == "light" ? .light : .dark))
             .background(WindowConfigurator())
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { notification in
                 restoreKiviFullScreenCapability(after: notification)
@@ -441,4 +480,59 @@ struct KiviRootHost: View {
             } else { service.addEntry(type: value.heard == value.written ? .term : .correction, original: value.heard, replacement: value.heard == value.written ? nil : value.written) }
         }
     }
+}
+
+/// Keep a single path for commands from the menu, shortcuts and the workspace.
+@MainActor final class KiviNavigation: ObservableObject {
+    static let shared = KiviNavigation()
+    enum Destination: Equatable {
+        case editor, recovery, pad, advanced, errors, setup, history
+        case plugin(String), premium(String)
+    }
+    struct Entry {
+        let destination: Destination
+        let title: String
+        let content: AnyView
+    }
+    @Published private(set) var path: [Entry] = []
+    var current: Destination? { path.last?.destination }
+    var showsSidebar: Bool {
+        switch current {
+        case nil, .editor, .pad, .recovery, .errors: true
+        default: false
+        }
+    }
+
+    func push<V: View>(_ destination: Destination, _ title: String, @ViewBuilder content: () -> V) {
+        if let index = path.firstIndex(where: { $0.destination == destination }) {
+            path = Array(path.prefix(index)) + [Entry(destination: destination, title: title, content: AnyView(content()))]
+        } else {
+            path.append(Entry(destination: destination, title: title, content: AnyView(content())))
+        }
+        guard !AppConstants.isRunningTests else { return }
+        AppModel.shared.showWelcome = false
+        AppModel.shared.selectedTake = nil
+        if NSApp.keyWindow?.identifier?.rawValue != "kivi-main" {
+            ManagedAppWindowOpener.shared.open(id: "settings")
+        }
+    }
+
+    func returnTo(_ destination: Destination) -> Bool {
+        guard let index = path.lastIndex(where: { $0.destination == destination }) else { return false }
+        path = Array(path.prefix(index + 1))
+        return true
+    }
+
+    func back() {
+        guard !path.isEmpty else { return }
+        if current == .editor && IntentSelectionEditor.shared.isMutating { return }
+        if current == .history && HistoryViewModel.shared.isDirty {
+            HistoryViewModel.shared.requestWindowClose()
+            return
+        }
+        path.removeLast()
+    }
+    func clear() { if !path.isEmpty { path = [] } }
+    func remove(_ destination: Destination) { path.removeAll { $0.destination == destination } }
+    func pad() { push(.pad, "writing pad") { KiviScratchPage() } }
 }

@@ -14,7 +14,7 @@ struct BackupExportSheet: View {
     let backup: SettingsBackupExporter.SettingsBackup
     let onExport: (Set<SettingsBackupExporter.Category>) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @State private var selected: Set<SettingsBackupExporter.Category>
 
     init(backup: SettingsBackupExporter.SettingsBackup, onExport: @escaping (Set<SettingsBackupExporter.Category>) -> Void) {
@@ -75,7 +75,7 @@ struct BackupExportSheet: View {
 struct BackupImportSheet: View {
     let onImport: (SettingsBackupExporter.SettingsBackup, Set<SettingsBackupExporter.Category>) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @State private var backup: SettingsBackupExporter.SettingsBackup?
     @State private var selected: Set<SettingsBackupExporter.Category> = []
     @State private var loadErrorMessage: String?

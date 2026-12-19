@@ -72,10 +72,9 @@ struct HistorySettingsView: View {
             }
             .formStyle(.grouped)
         }
-        .confirmationDialog(
+        .kiviConfirmation(
             String(localized: "Sync History & Inbox?"),
-            isPresented: $confirmingHistorySync,
-            titleVisibility: .visible
+            isPresented: $confirmingHistorySync
         ) {
             Button(String(localized: "Enable Sync")) {
                 Task { await syncController.setHistorySyncEnabled(true) }
@@ -84,10 +83,9 @@ struct HistorySettingsView: View {
         } message: {
             Text(String(localized: "Your saved text and Inbox state will be added to your private sync folder and become available on your other enabled TypeWhisper devices."))
         }
-        .confirmationDialog(
+        .kiviConfirmation(
             String(localized: "Delete All History?"),
-            isPresented: $confirmingClearHistory,
-            titleVisibility: .visible
+            isPresented: $confirmingClearHistory
         ) {
             Button(String(localized: "Delete"), role: .destructive) {
                 ServiceContainer.shared.historyService.clearAll()

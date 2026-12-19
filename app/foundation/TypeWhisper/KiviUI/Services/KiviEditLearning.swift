@@ -24,6 +24,9 @@ struct KiviTakeOutcome: Codable, Equatable, Identifiable, Sendable {
     // Feature flags only; no text is kept for untouched takes.
     var endedWithPeriod = false
     var startedUppercase = false
+    // Historic observations have no attribution. Never infer use from destination alone.
+    var appliedRuleIDs: [UUID]?
+    var reversedRuleIDs: [UUID]?
 }
 
 struct KiviEditSample: Codable, Equatable, Identifiable, Sendable {
@@ -52,6 +55,14 @@ struct KiviHabitRule: Codable, Equatable, Identifiable, Sendable {
     var destination: String
     var phrase = ""
     var createdAt: Date
+    // Missing on older rules, which remain local to their original destination.
+    var everywhere: Bool?
+    var editsAtApproval: Int?
+    var scopeLabel: String { everywhere == true ? "Everywhere" : destination }
+
+    func matches(_ name: String) -> Bool {
+        everywhere == true || destination.caseInsensitiveCompare(name) == .orderedSame
+    }
 }
 
 struct KiviHabitSuggestion: Identifiable, Equatable, Sendable {
@@ -75,16 +86,24 @@ struct KiviHabitSuggestion: Identifiable, Equatable, Sendable {
     }
     var evidence: String {
         switch kind {
-        case .dropTrailingPeriod, .lowercaseStart: "\(count) of your last \(observed) messages"
+        case .dropTrailingPeriod, .lowercaseStart: "\(count) matching edits recently"
         case .dropOpening, .replace: "\(count) times recently"
         }
     }
+    var repeatedElsewhere = false
+    var allowsEverywhere: Bool { repeatedElsewhere && count >= 3 && (kind == .lowercaseStart || kind == .dropTrailingPeriod) }
+
+    var preview: String {
+        let rule = KiviHabitRule(kind: kind, destination: destination, phrase: phrase, createdAt: example.date)
+        return KiviHabitApplier.apply(example.original, rules: [rule]).text
+    }
+
     var action: String {
         switch kind {
         case .dropTrailingPeriod: "Leave it off in \(destination)"
         case .lowercaseStart: "Start in lowercase in \(destination)"
         case .dropOpening: "Leave it out in \(destination)"
-        case .replace: "Always write “\(replacement)”"
+        case .replace: "Add “\(replacement)” to Dictionary everywhere"
         }
     }
 }
@@ -241,10 +260,10 @@ enum KiviEditSignals {
 // MARK: - Habit application (pure, deterministic)
 
 enum KiviHabitApplier {
-    static func apply(_ text: String, rules: [KiviHabitRule]) -> (text: String, applied: [KiviHabitKind]) {
-        guard !rules.isEmpty else { return (text, []) }
+    static func apply(_ text: String, rules: [KiviHabitRule]) -> (text: String, applied: [KiviHabitKind], ruleIDs: [UUID]) {
+        guard !rules.isEmpty else { return (text, [], []) }
         var result = text
-        var applied: [KiviHabitKind] = []
+        var applied: [KiviHabitRule] = []
         let leading = String(result.prefix(while: \.isWhitespace))
         var body = String(result.dropFirst(leading.count))
         let trailing = String(body.reversed().prefix(while: \.isWhitespace).reversed())
@@ -264,22 +283,22 @@ enum KiviHabitApplier {
             guard let first = rest.first else { continue }
             let capitalise = body.first?.isUppercase == true
             body = (capitalise ? first.uppercased() : String(first)) + rest.dropFirst()
-            applied.append(.dropOpening)
+            applied.append(rule)
             break
         }
-        if rules.contains(where: { $0.kind == .lowercaseStart }),
+        if let rule = rules.first(where: { $0.kind == .lowercaseStart }),
            let firstWord = KiviEditSignals.words(body).first, let first = body.first, first.isUppercase,
            !["i", "i'm", "i’m", "i've", "i’ve", "i'll", "i’ll", "i'd", "i’d"].contains(KiviEditSignals.norm(firstWord)),
            !(firstWord.count > 1 && firstWord == firstWord.uppercased()) {
             body = first.lowercased() + body.dropFirst()
-            applied.append(.lowercaseStart)
+            applied.append(rule)
         }
-        if rules.contains(where: { $0.kind == .dropTrailingPeriod }), body.hasSuffix("."), !body.hasSuffix("..") {
+        if let rule = rules.first(where: { $0.kind == .dropTrailingPeriod }), body.hasSuffix("."), !body.hasSuffix("..") {
             body.removeLast()
-            applied.append(.dropTrailingPeriod)
+            applied.append(rule)
         }
         result = leading + body + trailing
-        return (result, applied)
+        return (result, applied.map(\.kind), applied.map(\.id))
     }
 }
 
@@ -332,13 +351,23 @@ enum KiviEditLearning {
 
     /// Record how one dictated passage ended. Text is kept only for edits, bounded and short-lived.
     static func record(destination: String, inserted: String, final: String?, ending: KiviTakeEnding,
-                       defaults: UserDefaults = .standard, now: Date = Date()) {
+                       appliedRuleIDs: [UUID] = [], defaults: UserDefaults = .standard, now: Date = Date()) {
         let trimmed = inserted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let used = appliedRuleIDs.isEmpty ? [] : rules(defaults).filter {
+            appliedRuleIDs.contains($0.id) && $0.matches(destination) && $0.createdAt <= now
+        }
+        // An isolated reversal is observable. A rewrite or another edit is ambiguous.
+        let reversed = used.filter { rule in
+            guard ending == .edited, let final, final != inserted, final.count <= 2_000 else { return false }
+            return KiviHabitApplier.apply(final, rules: [rule]).text == inserted
+        }
         var list = outcomes(defaults, now: now)
         list.append(.init(date: now, destination: destination, ending: ending,
                           endedWithPeriod: trimmed.hasSuffix(".") && !trimmed.hasSuffix(".."),
-                          startedUppercase: trimmed.first?.isUppercase == true))
+                          startedUppercase: trimmed.first?.isUppercase == true,
+                          appliedRuleIDs: used.isEmpty ? nil : used.map(\.id),
+                          reversedRuleIDs: reversed.isEmpty ? nil : reversed.map(\.id)))
         save(Array(list.suffix(maxOutcomes)), outcomesKey, defaults)
         if ending == .edited, let final, final != inserted, inserted.count <= 2_000, final.count <= 2_000 {
             var stored = samples(defaults, now: now)
@@ -351,6 +380,11 @@ enum KiviEditLearning {
     static func forgetEvidence(_ defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: outcomesKey)
         defaults.removeObject(forKey: samplesKey)
+        var retained = rules(defaults)
+        if retained.contains(where: { $0.editsAtApproval != nil }) {
+            for index in retained.indices { retained[index].editsAtApproval = nil }
+            save(retained, rulesKey, defaults)
+        }
         NotificationCenter.default.post(name: changedNotification, object: nil)
     }
 
@@ -361,11 +395,12 @@ enum KiviEditLearning {
 
     /// Saves a style habit. Vocabulary goes through Dictionary instead (see KiviNoticedModel).
     @discardableResult
-    static func adopt(_ suggestion: KiviHabitSuggestion, defaults: UserDefaults = .standard, now: Date = Date()) -> KiviHabitRule? {
-        guard suggestion.kind != .replace else { return nil }
+    static func adopt(_ suggestion: KiviHabitSuggestion, everywhere: Bool = false, defaults: UserDefaults = .standard, now: Date = Date()) -> KiviHabitRule? {
+        guard suggestion.kind != .replace, !suggestion.destination.isEmpty,
+              !everywhere || suggestion.allowsEverywhere else { return nil }
         var list = rules(defaults)
-        let rule = KiviHabitRule(kind: suggestion.kind, destination: suggestion.destination, phrase: suggestion.phrase, createdAt: now)
-        guard !list.contains(where: { $0.kind == rule.kind && $0.destination.caseInsensitiveCompare(rule.destination) == .orderedSame && $0.phrase == rule.phrase }) else { return nil }
+        let rule = KiviHabitRule(kind: suggestion.kind, destination: suggestion.destination, phrase: suggestion.phrase, createdAt: now, everywhere: everywhere, editsAtApproval: suggestion.count)
+        guard !list.contains(where: { $0.kind == rule.kind && (everywhere || $0.matches(rule.destination)) && $0.phrase == rule.phrase }) else { return nil }
         list.append(rule)
         save(list, rulesKey, defaults)
         NotificationCenter.default.post(name: changedNotification, object: nil)
@@ -377,9 +412,9 @@ enum KiviEditLearning {
         NotificationCenter.default.post(name: changedNotification, object: nil)
     }
 
-    static func apply(_ text: String, destination: String?, defaults: UserDefaults = .standard) -> (text: String, applied: [KiviHabitKind]) {
-        guard let destination else { return (text, []) }
-        let matching = rules(defaults).filter { $0.destination.caseInsensitiveCompare(destination) == .orderedSame }
+    static func apply(_ text: String, destination: String?, defaults: UserDefaults = .standard) -> (text: String, applied: [KiviHabitKind], ruleIDs: [UUID]) {
+        guard let destination else { return (text, [], []) }
+        let matching = rules(defaults).filter { $0.matches(destination) }
         return KiviHabitApplier.apply(text, rules: matching)
     }
 
@@ -404,7 +439,7 @@ enum KiviEditLearning {
         var result: [KiviHabitSuggestion] = []
         for (k, entry) in buckets where !dismissed.contains(k) {
             let signal = entry.signal, destination = entry.destination
-            if rules.contains(where: { $0.kind == signal.kind && $0.destination.caseInsensitiveCompare(destination) == .orderedSame && $0.phrase == signal.phrase }) { continue }
+            if rules.contains(where: { $0.kind == signal.kind && $0.matches(destination) && $0.phrase == signal.phrase }) { continue }
             var observed = entry.bucket.count
             switch signal.kind {
             case .dropTrailingPeriod, .lowercaseStart:
@@ -423,27 +458,70 @@ enum KiviEditLearning {
             result.append(.init(kind: signal.kind, destination: destination, phrase: signal.phrase, replacement: signal.replacement,
                                 count: entry.bucket.count, observed: observed, example: entry.bucket.example))
         }
-        return result.sorted { ($0.count, $0.example.date) > ($1.count, $1.example.date) }
+        // Only offer a broader scope when the same habit independently qualifies
+        // in another destination. Never absorb existing local approvals.
+        let qualified = result
+        for index in result.indices {
+            let candidate = result[index]
+            result[index].repeatedElsewhere = !rules.contains { $0.kind == candidate.kind }
+                && qualified.contains { $0.kind == candidate.kind && $0.id != candidate.id }
+        }
+        // Keep Chat and Insights in agreement when one edit produces two signals.
+        return result.sorted {
+            if $0.count != $1.count { return $0.count > $1.count }
+            if $0.example.date != $1.example.date { return $0.example.date > $1.example.date }
+            return $0.id < $1.id
+        }
     }
 
     // MARK: Insights
+
+    struct HabitEvidence: Equatable {
+        var unchanged = 0
+        var reversed = 0
+        var otherEdits = 0
+        var unclear = 0
+        var total: Int { unchanged + reversed + otherEdits + unclear }
+        var summary: String {
+            guard total > 0 else { return "No matching dictations checked yet." }
+            return "\(unchanged) unchanged · \(reversed) reversed · \(otherEdits) other edits · \(unclear) unclear"
+        }
+    }
+
+    static func evidence(for rule: KiviHabitRule, in outcomes: [KiviTakeOutcome]) -> HabitEvidence {
+        var result = HabitEvidence()
+        for take in outcomes where take.date >= rule.createdAt && rule.matches(take.destination)
+            && take.appliedRuleIDs?.contains(rule.id) == true {
+            switch take.ending {
+            case .untouched: result.unchanged += 1
+            case .edited:
+                if take.reversedRuleIDs?.contains(rule.id) == true { result.reversed += 1 }
+                else { result.otherEdits += 1 }
+            case .discarded, .unobservable: result.unclear += 1
+            }
+        }
+        return result
+    }
 
     struct DestinationQuality: Identifiable, Equatable {
         var id: String { destination }
         var destination: String
         var observed: Int
         var untouched: Int
+        var edited: Int
+        var discarded: Int { observed - untouched - edited }
         var unobservable: Int
         var untouchedRate: Double? { observed > 0 ? Double(untouched) / Double(observed) : nil }
     }
 
     /// Untouched rate counts only takes Kivi could follow to the end.
-    static func quality(_ outcomes: [KiviTakeOutcome], since: Date? = nil) -> (overall: DestinationQuality, destinations: [DestinationQuality]) {
-        let list = since.map { s in outcomes.filter { $0.date >= s } } ?? outcomes
+    static func quality(_ outcomes: [KiviTakeOutcome], since: Date? = nil, before end: Date = .distantFuture) -> (overall: DestinationQuality, destinations: [DestinationQuality]) {
+        let list = outcomes.filter { $0.date >= (since ?? .distantPast) && $0.date < end }
         func summarise(_ name: String, _ items: [KiviTakeOutcome]) -> DestinationQuality {
             let observed = items.filter { $0.ending == .untouched || $0.ending == .edited || $0.ending == .discarded }
             return .init(destination: name, observed: observed.count,
                          untouched: observed.filter { $0.ending == .untouched }.count,
+                         edited: observed.filter { $0.ending == .edited }.count,
                          unobservable: items.filter { $0.ending == .unobservable }.count)
         }
         let grouped = Dictionary(grouping: list, by: \.destination)

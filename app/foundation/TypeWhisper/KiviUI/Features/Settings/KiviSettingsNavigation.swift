@@ -9,8 +9,7 @@ enum KiviSettingsSection: String, CaseIterable, Identifiable {
     case permissions
     case privacy = "privacy & data"
     case advanced = "advanced tools"
-    case billing = "plan & billing"
-    case account, about
+    case about
 
     var id: String { rawValue }
     var title: String {
@@ -31,8 +30,6 @@ enum KiviSettingsSection: String, CaseIterable, Identifiable {
         case .permissions: "checkmark.shield"
         case .privacy: "lock"
         case .advanced: "slider.horizontal.3"
-        case .billing: "creditcard"
-        case .account: "person.crop.circle"
         case .about: "info.circle"
         }
     }
@@ -41,14 +38,12 @@ enum KiviSettingsSection: String, CaseIterable, Identifiable {
         case .general: "appearance light dark system animation motion login startup welcome demo"
         case .writing: "light cleanup hesitations repeats automatic structure format spoken lists paragraphs literal mode text dictionary shortcuts styles rules learning corrections Groq Gemini provider chat for you conversation model local"
         case .keyboardShortcuts: "hotkey key hold tap toggle paste copy undo workflow keyboard"
-        case .recording: "microphone input device audio test level cancel Escape live typing recovery interrupted"
+        case .recording: "language microphone input device audio test level cancel Escape live typing recovery interrupted"
         case .recordingIndicator: "orb pill visibility position top bottom preview screen captures sharing sounds spoken feedback"
         case .permissions: "access microphone accessibility access recognition"
-        case .privacy: "history saved takes incognito exports retention backups storage data"
+        case .privacy: "private history saved takes incognito exports retention backups storage data"
         case .advanced: "engine model provider key cloud self corrections workflows file transcription audio recorder selection editing rewrite tools"
-        case .billing: "plan subscription billing local"
-        case .account: "workspace personal account setup"
-        case .about: "version updates privacy policy kivi"
+        case .about: "version updates privacy policy kivi subscription billing project link invite"
         }
     }
     func matches(_ query: String) -> Bool {
@@ -58,6 +53,8 @@ enum KiviSettingsSection: String, CaseIterable, Identifiable {
     }
     static func resolve(_ destination: String) -> Self {
         let normalized = destination.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == "plan & billing" { return .about }
+        if normalized == "account" { return .privacy }
         return allCases.first { $0.rawValue == normalized || $0.title == normalized } ?? .general
     }
 }

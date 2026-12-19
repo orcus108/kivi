@@ -65,7 +65,8 @@ final class PromptPaletteController: PromptPaletteControlling {
 
         // Top level: workflows stay prominent, recent transcriptions collapse
         // behind a single group item and surface as top-level search matches.
-        let groupItem = recentTranscriptionsGroupItem(count: recentEntries.count)
+        var groupItem = recentTranscriptionsGroupItem(count: recentEntries.count)
+        groupItem.opensGroup = true
         let (workflowItems, entriesByID) = paletteIndex(for: workflowEntries.map(PromptPaletteEntry.workflow))
         showWorkflowLevel(
             workflowItems: workflowItems,

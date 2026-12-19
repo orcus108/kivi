@@ -26,8 +26,7 @@ final class PremiumSettingsWindowManagerTests: XCTestCase {
             }
         )
         let manager = PremiumSettingsWindowManager(
-            factories: factories,
-            activationHandler: {}
+            factories: factories, navigation: KiviNavigation()
         )
 
         XCTAssertTrue(calls.isEmpty)
@@ -37,98 +36,40 @@ final class PremiumSettingsWindowManagerTests: XCTestCase {
         manager.closeAll()
     }
 
-    func testPresentCreatesOneWindowPerDestinationAndReusesIt() {
-        var factoryCalls = 0
-        var activationCalls = 0
-        let factories = makeFactories {
-            factoryCalls += 1
+    func testRepeatedPresentationReusesTheWorkspacePage() {
+        let navigation = KiviNavigation()
+        var calls = 0
+        let manager = PremiumSettingsWindowManager(factories: makeFactories {
+            calls += 1
             return self.definition(for: .calendarMeeting)
-        }
-        let manager = PremiumSettingsWindowManager(
-            factories: factories,
-            windowFactory: { contentRect, styleMask in
-                TrackingWindow(
-                    contentRect: contentRect,
-                    styleMask: styleMask,
-                    backing: .buffered,
-                    defer: false
-                )
-            },
-            activationHandler: { activationCalls += 1 }
-        )
-
+        }, navigation: navigation)
         manager.present(.calendarMeeting)
-        let firstWindow = manager.managedWindow(for: .calendarMeeting)
         manager.present(.calendarMeeting)
-        let secondWindow = manager.managedWindow(for: .calendarMeeting)
-
-        XCTAssertNotNil(firstWindow)
-        XCTAssertTrue(firstWindow === secondWindow)
-        XCTAssertEqual(factoryCalls, 1)
-        XCTAssertEqual(activationCalls, 2)
-        XCTAssertEqual((firstWindow as? TrackingWindow)?.frontCount, 2)
-
-        manager.closeAll()
+        XCTAssertEqual(navigation.path.count, 1)
+        XCTAssertEqual(navigation.current, .premium("calendarMeeting"))
+        XCTAssertEqual(calls, 1)
     }
 
-    func testWindowUsesExpectedNativeConfigurationAndAutosaveName() throws {
-        let manager = PremiumSettingsWindowManager(
-            factories: makeFactories { self.definition(for: .access) },
-            activationHandler: {}
-        )
-        defer { manager.closeAll() }
-
+    func testBackReturnsToOriginalSettingsPage() {
+        let navigation = KiviNavigation()
+        navigation.push(.advanced, "advanced") { EmptyView() }
+        let manager = PremiumSettingsWindowManager(factories: makeFactories { self.definition(for: .access) },
+                                                   navigation: navigation)
         manager.present(.access)
-        let window = try XCTUnwrap(manager.managedWindow(for: .access))
-
-        XCTAssertFalse(window is NSPanel)
-        XCTAssertTrue(window.styleMask.contains(.titled))
-        XCTAssertTrue(window.styleMask.contains(.closable))
-        XCTAssertTrue(window.styleMask.contains(.miniaturizable))
-        XCTAssertTrue(window.styleMask.contains(.resizable))
-        XCTAssertEqual(window.contentMinSize, CGSize(width: 500, height: 420))
-        XCTAssertEqual(window.frameAutosaveName, "premium-settings.access")
-        XCTAssertEqual(window.identifier?.rawValue, "premium.window.access")
-        XCTAssertFalse(window.isReleasedWhenClosed)
-        XCTAssertEqual(window.tabbingMode, .disallowed)
+        XCTAssertEqual(navigation.path.last?.title, "access")
+        navigation.back()
+        XCTAssertEqual(navigation.current, .advanced)
     }
 
-    func testClosingWindowRemovesManagedReference() throws {
-        var factoryCalls = 0
-        let manager = PremiumSettingsWindowManager(
-            factories: makeFactories {
-                factoryCalls += 1
-                return self.definition(for: .cloudSync)
-            },
-            activationHandler: {}
-        )
-        defer { manager.closeAll() }
-
-        manager.present(.cloudSync)
-        let window = try XCTUnwrap(manager.managedWindow(for: .cloudSync))
-        window.close()
-
-        XCTAssertNil(manager.managedWindow(for: .cloudSync))
-
-        manager.present(.cloudSync)
-        XCTAssertEqual(factoryCalls, 2)
-    }
-
-    func testCloseAllClosesEveryDestination() {
-        let manager = PremiumSettingsWindowManager(
-            factories: makeFactories { self.definition(for: .access) },
-            activationHandler: {}
-        )
-
-        manager.present(.access)
-        manager.present(.calendarMeeting)
-        manager.present(.correctionLearning)
-        manager.present(.cloudSync)
+    func testCloseAllLeavesOtherDestinationsAlone() {
+        let navigation = KiviNavigation()
+        navigation.push(.advanced, "advanced") { EmptyView() }
+        let manager = PremiumSettingsWindowManager(factories: makeFactories { self.definition(for: .access) },
+                                                   navigation: navigation)
+        for destination in PremiumSettingsDestination.allCases { manager.present(destination) }
+        XCTAssertEqual(navigation.path.count, 1 + PremiumSettingsDestination.allCases.count)
         manager.closeAll()
-
-        for destination in PremiumSettingsDestination.allCases {
-            XCTAssertNil(manager.managedWindow(for: destination))
-        }
+        XCTAssertEqual(navigation.path.map(\.destination), [.advanced])
     }
 
     private func makeFactories(
@@ -175,15 +116,5 @@ final class SettingsHostingControllerTests: XCTestCase {
         )
 
         XCTAssertEqual(hostingController.sizingOptions, [])
-    }
-}
-
-@MainActor
-private final class TrackingWindow: NSWindow {
-    private(set) var frontCount = 0
-
-    override func makeKeyAndOrderFront(_ sender: Any?) {
-        frontCount += 1
-        super.makeKeyAndOrderFront(sender)
     }
 }

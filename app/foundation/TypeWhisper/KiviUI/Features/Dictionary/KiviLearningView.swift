@@ -23,32 +23,16 @@ struct KiviLearningSwitch: View {
     }
 }
 
-/// A nonactivating acknowledgment keeps typing in the destination editor.
-@MainActor
-final class KiviLearnedWordsPanel: NSPanel {
-    init(service: TargetAppCorrectionLearningService) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 350, height: 126),
-                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        isReleasedWhenClosed = false
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        acceptsMouseMovedEvents = true
-        hidesOnDeactivate = false
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        contentView = NSHostingView(rootView: KiviLearnedWordsNotice(service: service))
-    }
-
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-
-    func showFeedback() {
-        if let screen = NSScreen.main {
-            let visible = screen.visibleFrame
-            setFrameOrigin(NSPoint(x: visible.maxX - frame.width - 24, y: visible.minY + 32))
+struct KiviLearningFeedback: View {
+    @ObservedObject var service: TargetAppCorrectionLearningService
+    var body: some View {
+        if service.learningFeedbackVisible {
+            KiviLearnedWordsNotice(service: service)
+        } else if service.pendingCorrection != nil {
+            CorrectionLearningReviewView(service: service)
+                .buttonStyle(KiviButton()).frame(width: 420)
+                .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 12))
         }
-        orderFrontRegardless()
     }
 }
 

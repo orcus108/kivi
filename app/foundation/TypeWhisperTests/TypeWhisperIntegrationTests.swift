@@ -1840,6 +1840,12 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         }
     }
 
+    // These fixtures simulate the first audio buffer arriving after start returns.
+    // Bluetooth start waits for that buffer and has its own explicit route tests.
+    private final class WiredTestInput: AudioDeviceTransportResolving {
+        func transportType(for deviceID: AudioDeviceID) -> UInt32? { kAudioDeviceTransportTypeUSB }
+    }
+
     private final class FakeAudioDeviceTransportResolver: AudioDeviceTransportResolving {
         private let transports: [AudioDeviceID: UInt32]
         private let onResolve: ((AudioDeviceID) -> Void)?
@@ -9414,7 +9420,8 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         dictationContext = Self.makeDictationContext(
             appSupportDirectory: appSupportDirectory,
             mediaPlaybackService: mediaPlaybackService,
-            soundService: soundService
+            soundService: soundService,
+            audioDeviceTransportResolver: WiredTestInput()
         )
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.mediaPauseEnabled = true
@@ -9538,7 +9545,8 @@ final class TypeWhisperIntegrationTests: XCTestCase {
 
         dictationContext = Self.makeDictationContext(
             appSupportDirectory: appSupportDirectory,
-            soundService: soundService
+            soundService: soundService,
+            audioDeviceTransportResolver: WiredTestInput()
         )
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.soundFeedbackEnabled = true
@@ -9587,7 +9595,8 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         dictationContext = Self.makeDictationContext(
             appSupportDirectory: appSupportDirectory,
             audioDuckingService: audioDuckingService,
-            soundService: soundService
+            soundService: soundService,
+            audioDeviceTransportResolver: WiredTestInput()
         )
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.soundFeedbackEnabled = true
@@ -9645,7 +9654,8 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         dictationContext = Self.makeDictationContext(
             appSupportDirectory: appSupportDirectory,
             audioDuckingService: audioDuckingService,
-            soundService: soundService
+            soundService: soundService,
+            audioDeviceTransportResolver: WiredTestInput()
         )
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.soundFeedbackEnabled = true
@@ -9697,7 +9707,8 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         dictationContext = Self.makeDictationContext(
             appSupportDirectory: appSupportDirectory,
             audioDuckingService: audioDuckingService,
-            soundService: soundService
+            soundService: soundService,
+            audioDeviceTransportResolver: WiredTestInput()
         )
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.soundFeedbackEnabled = false
@@ -9745,7 +9756,8 @@ final class TypeWhisperIntegrationTests: XCTestCase {
 
         dictationContext = Self.makeDictationContext(
             appSupportDirectory: appSupportDirectory,
-            audioDuckingService: audioDuckingService
+            audioDuckingService: audioDuckingService,
+            audioDeviceTransportResolver: WiredTestInput()
         )
         let context = try XCTUnwrap(dictationContext)
         context.dictationViewModel.soundFeedbackEnabled = false
@@ -10167,10 +10179,12 @@ final class TypeWhisperIntegrationTests: XCTestCase {
             guard event == .recordingStarted, enabled else { return }
             events.append("start_sound")
         }
+        // Later device notifications must not assert against a finished test.
+        var resolvedDevices: [AudioDeviceID] = []
         let transportResolver = FakeAudioDeviceTransportResolver(
             transports: [usbDeviceID: kAudioDeviceTransportTypeUSB]
         ) { deviceID in
-            XCTAssertEqual(deviceID, usbDeviceID)
+            resolvedDevices.append(deviceID)
         }
         let selectionEngineValidator = FakeAudioInputSelectionEngineValidator { preferredDeviceID in
             XCTAssertEqual(preferredDeviceID, usbDeviceID)
@@ -10190,6 +10204,10 @@ final class TypeWhisperIntegrationTests: XCTestCase {
             audioDeviceSelectionEngineValidator: selectionEngineValidator
         )
         let context = try XCTUnwrap(dictationContext)
+        defer {
+            // Release the override that captures the context and its audio observers.
+            context.audioRecordingService.startRecordingOverride = nil
+        }
         context.dictationViewModel.soundFeedbackEnabled = true
         context.audioDeviceService.inputDevices = [
             AudioInputDevice(deviceID: usbDeviceID, name: "USB Mic", uid: "usb-input")
@@ -10218,6 +10236,8 @@ final class TypeWhisperIntegrationTests: XCTestCase {
 
         XCTAssertEqual(events, ["start_audio", "start_sound"])
         XCTAssertTrue(context.dictationViewModel.isRecordingInputReady)
+        XCTAssertFalse(resolvedDevices.isEmpty)
+        XCTAssertEqual(Set(resolvedDevices), [usbDeviceID])
     }
 
     @MainActor
@@ -11268,14 +11288,14 @@ final class TypeWhisperIntegrationTests: XCTestCase {
         XCTAssertEqual(recoveryStore.recoveryURLs.count, 1)
         XCTAssertEqual(
             context.dictationViewModel.actionFeedbackMessage,
-            "no speech recognised"
+            "Didn’t catch that"
         )
-        XCTAssertEqual(context.dictationViewModel.actionFeedbackActionTitle, "try again")
+        XCTAssertEqual(context.dictationViewModel.actionFeedbackActionTitle, "Check audio")
         XCTAssertTrue(context.dictationViewModel.canRetryNoSpeech)
         XCTAssertFalse(context.dictationViewModel.actionFeedbackIsError)
 
-        XCTAssertEqual(presentation.feedbackMessage, "no speech recognised")
-        XCTAssertEqual(presentation.feedbackActionTitle, "try again")
+        XCTAssertEqual(presentation.feedbackMessage, "Didn’t catch that")
+        XCTAssertEqual(presentation.feedbackActionTitle, "Check audio")
         XCTAssertTrue(presentation.isNoSpeechFeedback)
         XCTAssertFalse(presentation.isBusy, "Feedback must not look like transcription is still running")
         XCTAssertFalse(presentation.isRecording)
@@ -19762,6 +19782,23 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
 
         XCTAssertFalse(service.processEventForTesting(extraModifierDown, source: .monitor))
         XCTAssertNil(startedWorkflowId)
+    }
+
+    @MainActor
+    func testWritingShortcutsRouteOnceWithoutStartingOrdinaryDictation() throws {
+        try withCleanHotkeyDefaults {
+            let service = HotkeyService()
+            service.suspendMonitoring()
+            service.setHotkeysForTesting([commandOptionAHotkey()], for: .kiviEdit)
+            var editCalls = 0
+            service.onKiviEdit = { editCalls += 1 }
+            service.onDictationStart = { _ in XCTFail("Writing commands must never start ordinary dictation") }
+            for down in [true, false] {
+                let event = try makeKeyboardEvent(keyCode: 0x00, keyDown: down, flags: [.maskCommand, .maskAlternate])
+                _ = service.processEventForTesting(event, source: .monitor)
+            }
+            XCTAssertEqual(editCalls, 1)
+        }
     }
 
     @MainActor

@@ -3,7 +3,6 @@ import TypeWhisperPluginSDK
 
 struct DictationRecoveryView: View {
     @ObservedObject private var viewModel = DictationRecoveryViewModel.shared
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,7 +32,7 @@ struct DictationRecoveryView: View {
                 }
                 .disabled(viewModel.isProcessing)
 
-                Text(String(localized: "Recovery recordings are stored only on this Mac. Immediately prevents TypeWhisper from creating local recovery WAV files. History audio is controlled separately, and cloud engines may still receive audio for transcription."))
+                Text(String(localized: "Choose Immediately to stop keeping recovery recordings on this Mac. This does not change history or whether your speech service receives audio."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -42,7 +41,7 @@ struct DictationRecoveryView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if let lastSavedRecoveryFileName = viewModel.lastSavedRecoveryFileName {
+            if viewModel.lastSavedRecoveryFileName != nil {
                 Section(String(localized: "History")) {
                     HStack(spacing: 10) {
                         Image(systemName: "checkmark.circle.fill")
@@ -52,15 +51,12 @@ struct DictationRecoveryView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(localizedAppText("Saved to History", de: "In Verlauf gespeichert"))
                                 .font(.body.weight(.medium))
-                            Text(lastSavedRecoveryFileName)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
                         }
 
                         Spacer()
 
                         Button {
-                            openWindow(id: "history")
+                            ManagedAppWindowOpener.shared.open(id: "history")
                         } label: {
                             Label(String(localized: "History"), systemImage: "clock.arrow.circlepath")
                         }
@@ -77,7 +73,7 @@ struct DictationRecoveryView: View {
                             selection: $viewModel.selectedRecoveryID
                         ) {
                             ForEach(viewModel.recoveries) { recovery in
-                                Text(recovery.fileName).tag(recovery.id as String?)
+                                Text(viewModel.friendlyName(for: recovery)).tag(recovery.id as String?)
                             }
                         }
                         .disabled(viewModel.isProcessing)
@@ -230,7 +226,7 @@ struct DictationRecoveryView: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(recovery.fileName)
+                Text(viewModel.friendlyName(for: recovery))
                     .font(.body.weight(.medium))
                     .lineLimit(1)
 
@@ -240,7 +236,7 @@ struct DictationRecoveryView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if let errorMessage = recovery.errorMessage {
+                if let errorMessage = recovery.friendlyError {
                     Text(errorMessage)
                         .font(.caption)
                         .foregroundStyle(.red)

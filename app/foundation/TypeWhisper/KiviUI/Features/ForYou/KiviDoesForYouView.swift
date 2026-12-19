@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Everything Kivi changes on your behalf, in one place, told from Kivi's side:
-/// what it does for you (saved preferences), what it's learning (edits → habits), and a quiet way to start fresh.
+/// Saved styles and accepted habits share one list.
 struct KiviDoesForYouView: View {
     @ObservedObject var conversation: KiviTalkConversation
     @ObservedObject var noticed: KiviNoticedModel
@@ -9,189 +8,108 @@ struct KiviDoesForYouView: View {
     /// Shared with the chat so the bird flies into this header; nil under reduce motion.
     var birdSpace: Namespace.ID? = nil
     var reduceMotion = false
-    var onCleared: () -> Void = {}
-    @State private var revealed = false
-    @State private var confirmingForget = false
-    @State private var confirmingClear = false
-
-    private var savedCount: Int {
-        conversation.changes.filter { $0.state != .removed && $0.state != .undone }.count
-    }
+    @Binding var menu: ChatDataMenu?
+    @FocusState private var focus: ChatDataMenu?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: KiviSpace.s48) {
-                header
-
-                block("what I do for you", note: "Preferences you saved while we talked.") {
-                    KiviTalkHistoryView(conversation: conversation, removingChange: $removingChange)
-                }.modifier(KiviStaggeredReveal(step: 1, revealed: revealed))
-
-                block("what I’m learning", note: nil) { learningCard }
-                    .modifier(KiviStaggeredReveal(step: 2, revealed: revealed))
-
-                if noticed.hasEvidence || !conversation.messages.isEmpty {
-                    startFresh.modifier(KiviStaggeredReveal(step: 3, revealed: revealed))
-                }
-            }
-            .frame(maxWidth: 640, alignment: .leading)
-            .padding(.horizontal, KiviSpace.s40).padding(.top, KiviSpace.s16).padding(.bottom, KiviSpace.s64)
-            .frame(maxWidth: .infinity)
-        }
-        .onAppear {
-            noticed.refresh()
-            // The header arrives with the page; each section follows a beat behind it, top to bottom.
-            if reduceMotion { revealed = true } else { withAnimation(KiviMotion.out(0.3)) { revealed = true } }
-        }
-        .onExitCommand { confirmingForget = false; confirmingClear = false }
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: KiviSpace.s16) {
-            // The same resting bird as the chat, so the one that flies up is the one that lands here.
-            KiviMascotStage(pose: .idle, size: 52, reduceMotion: reduceMotion)
-                .kiviBirdHandoff(birdSpace)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: KiviSpace.s6) {
-                Text("what kivi does for you").font(KiviTheme.heading()).foregroundStyle(KiviTheme.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Text(summary).font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var summary: String {
-        let things = switch savedCount {
-        case 0: "nothing saved yet"
-        case 1: "1 thing I do for you"
-        default: "\(savedCount) things I do for you"
-        }
-        return [things, noticed.learningEnabled ? "learning is on" : "learning is off", "everything stays on this Mac"]
-            .joined(separator: "  ·  ")
-    }
-
-    // MARK: Learning
-
-    private var learningCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: KiviSpace.s16) {
-                VStack(alignment: .leading, spacing: KiviSpace.s4) {
-                    Text("learn from my edits").font(KiviType.bodyStrong).foregroundStyle(KiviTheme.ink)
-                    Text("I look only at text I typed for you. When you keep fixing the same thing, I’ll ask before doing it for you.")
-                        .font(KiviType.footnote).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: KiviSpace.s16)
-                Toggle("learn from my edits", isOn: Binding(get: { noticed.learningEnabled }, set: { noticed.setLearning($0) }))
-                    .labelsHidden().toggleStyle(SettingsSwitchStyle())
-            }
-            .padding(KiviSpace.s20)
-
-            KiviCardDivider()
-
-            VStack(alignment: .leading, spacing: KiviSpace.s12) {
-                if noticed.habits.isEmpty {
-                    Text(noticed.learningEnabled ? "No habits yet." : "Learning is off, so I’m not looking at your edits.")
-                        .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
-                } else {
-                    Text(noticed.habits.count == 1 ? "1 habit you said yes to" : "\(noticed.habits.count) habits you said yes to")
-                        .font(KiviType.captionStrong).foregroundStyle(KiviTheme.muted)
-                    ForEach(noticed.habits) { habit in
-                        HStack(spacing: KiviSpace.s12) {
-                            AppGlyph(name: habit.destination, size: 18)
-                            VStack(alignment: .leading, spacing: KiviSpace.s2) {
-                                Text(KiviNoticedModel.label(habit)).font(KiviType.body).foregroundStyle(KiviTheme.ink)
-                                Text(habit.destination).font(KiviType.caption).foregroundStyle(KiviTheme.muted)
-                            }
-                            Spacer(minLength: 0)
-                            Button("stop") { noticed.remove(habit) }.buttonStyle(KiviButton(.quiet, size: .small))
-                                .accessibilityLabel("Stop \(KiviNoticedModel.label(habit)) in \(habit.destination)")
-                        }
-                    }
-                }
-                if let notice = noticed.notice {
-                    Text(notice).font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
-                }
-            }
-            .padding(.horizontal, KiviSpace.s20).padding(.vertical, KiviSpace.s16)
-        }
-        .kiviCardSurface()
-    }
-
-    // MARK: Start fresh
-
-    private var startFresh: some View {
-        VStack(alignment: .leading, spacing: KiviSpace.s8) {
-            Text("start fresh").font(KiviType.captionStrong).foregroundStyle(KiviTheme.muted).accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: KiviSpace.s4) {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                KiviMascotStage(pose: .idle, size: 52, reduceMotion: reduceMotion)
+                    .kiviBirdHandoff(birdSpace).accessibilityHidden(true)
+                Text("preferences").font(KiviTheme.heading(34)).accessibilityAddTraits(.isHeader)
+                Spacer()
                 if noticed.hasEvidence {
-                    resetRow(confirming: $confirmingForget, label: "forget what I’ve noticed",
-                             question: "Forget the edits I’ve seen so far? Habits you kept stay.", action: "forget") {
-                        noticed.forget()
-                    }
+                    Button {
+                        removingChange = nil
+                        menu = .forget
+                    } label: {
+                        Image(systemName: "eraser").font(KiviType.title)
+                            .frame(width: 36, height: 36)
+                            .background(KiviTheme.panel, in: Circle())
+                    }.buttonStyle(KiviPressStyle()).help("forget past edits")
+                        .accessibilityLabel("forget past edits").accessibilityValue(menu == nil ? "collapsed" : "expanded")
+                        .focused($focus, equals: .trigger)
                 }
-                if !conversation.messages.isEmpty {
-                    resetRow(confirming: $confirmingClear, label: "clear our conversation",
-                             question: "Clear our messages? Everything above keeps working.", action: "clear") {
-                        conversation.deleteChat(conversation.chatID); onCleared()
+            }.padding(.bottom, 20)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    KiviTalkHistoryView(conversation: conversation, removingChange: $removingChange, hasHabits: !noticed.habits.isEmpty)
+                    ForEach(noticed.habits) { habit in
+                        KiviCardDivider()
+                        HStack(spacing: 14) {
+                            if habit.everywhere == true {
+                                Image(systemName: "globe").foregroundStyle(KiviTheme.green).frame(width: 32)
+                            } else {
+                                AppGlyph(name: habit.destination, size: 32)
+                            }
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(habit.scopeLabel).font(KiviType.calloutStrong)
+                                Text(KiviNoticedModel.label(habit)).font(KiviType.body).foregroundStyle(KiviTheme.ink.opacity(0.8))
+                                let evidence = KiviEditLearning.evidence(for: habit, in: noticed.outcomes)
+                                if evidence.reversed >= 2 {
+                                    Text("You’ve reversed this more than once. Still useful?")
+                                        .font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.ink)
+                                }
+                                Text(noticed.learningEnabled ? evidence.summary : "Edit checks are off.")
+                                    .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                            }
+                            Spacer()
+                            Button("stop") { noticed.remove(habit) }.buttonStyle(KiviButton(.quiet, size: .small))
+                                .accessibilityLabel("Stop \(KiviNoticedModel.label(habit)) in \(habit.scopeLabel)")
+                        }.padding(.vertical, 20)
                     }
-                    .disabled(!conversation.canSwitchChat)
+                    if let notice = noticed.notice {
+                        Text(notice).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).padding(.top, 10)
+                    }
                 }
             }
-            // Quiet buttons carry their own inset; pull them back so their text lines up with the column.
-            .padding(.leading, -8)
+        }
+        .foregroundStyle(KiviTheme.ink)
+        .frame(maxWidth: 600).padding(.horizontal, 36).padding(.top, 32).frame(maxWidth: .infinity)
+        .disabled(menu != nil).accessibilityHidden(menu != nil)
+        .overlay(alignment: .top) {
+            if let menu {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.14)
+                        .onTapGesture { self.menu = nil }.accessibilityHidden(true)
+                    dataPanel(menu)
+                        .frame(maxWidth: 600, alignment: .trailing)
+                        .padding(.horizontal, 36).padding(.top, 82)
+                        .transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.97, anchor: .topTrailing)))
+                }
+            }
+        }
+        .animation(reduceMotion ? nil : KiviMotion.out(0.16), value: menu)
+        .onAppear { noticed.refresh() }
+        .onChange(of: menu) { _, value in
+            focus = value ?? .trigger
         }
     }
 
-    private func resetRow(confirming: Binding<Bool>, label: String, question: String, action: String, perform: @escaping () -> Void) -> some View {
-        HStack(spacing: KiviSpace.s8) {
-            if confirming.wrappedValue {
-                Text(question).font(KiviType.footnote).foregroundStyle(KiviTheme.ink).padding(.leading, 8)
-                Button("cancel") { confirming.wrappedValue = false }.buttonStyle(KiviButton(.quiet, size: .small))
-                Button(action) { perform(); confirming.wrappedValue = false }.buttonStyle(KiviButton(.destructive, size: .small))
-            } else {
-                Button(label) { confirming.wrappedValue = true }.buttonStyle(KiviButton(.quiet, size: .small))
-            }
-        }
-    }
-
-    // MARK: Building blocks
-
-    private func block<Content: View>(_ title: String, note: String?, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: KiviSpace.s16) {
-            VStack(alignment: .leading, spacing: KiviSpace.s4) {
-                Text(title).font(KiviTheme.section(22)).foregroundStyle(KiviTheme.ink).accessibilityAddTraits(.isHeader)
-                if let note {
-                    Text(note).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            content()
-        }
+    private func dataPanel(_ state: ChatDataMenu) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Forget past edits?").font(KiviType.title).accessibilityAddTraits(.isHeader)
+            Text("Kivi will forget previous edits. Saved habits and dictionary entries stay.")
+                .font(KiviType.body).lineSpacing(3).foregroundStyle(KiviTheme.ink.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                Button("cancel") { menu = nil }.buttonStyle(KiviButton(.secondary)).focused($focus, equals: state)
+                Button("forget edits") { menu = nil; noticed.forget() }
+                    .buttonStyle(KiviButton(.destructive)).disabled(!noticed.hasEvidence)
+            }.padding(.top, 10)
+        }.padding(19).frame(width: 310, alignment: .leading)
+            .foregroundStyle(KiviTheme.ink)
+            .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(KiviTheme.ink.opacity(0.12)))
+            .shadow(color: .black.opacity(0.22), radius: 18, y: 7)
+            .accessibilityElement(children: .contain)
     }
 }
+
+enum ChatDataMenu: Hashable { case trigger, forget }
 
 /// A hairline between rows inside a Kivi card.
 struct KiviCardDivider: View {
     var body: some View { Rectangle().fill(KiviTheme.line).frame(height: 1) }
-}
-
-extension View {
-    /// The Kivi card: panel fill, hairline border, card radius.
-    func kiviCardSurface() -> some View {
-        self.frame(maxWidth: .infinity, alignment: .leading)
-            .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: KiviRadius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: KiviRadius.card, style: .continuous).stroke(KiviTheme.line))
-    }
-}
-
-/// Sections of a page arriving one after another: a short fade and a 6 pt rise, 40 ms apart.
-struct KiviStaggeredReveal: ViewModifier {
-    var step: Int
-    var revealed: Bool
-    func body(content: Content) -> some View {
-        content.opacity(revealed ? 1 : 0).offset(y: revealed ? 0 : 6)
-            .animation(KiviMotion.out(0.3).delay(Double(step) * 0.04), value: revealed)
-    }
 }

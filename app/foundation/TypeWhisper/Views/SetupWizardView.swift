@@ -2,7 +2,6 @@ import SwiftUI
 import TypeWhisperPluginSDK
 
 struct SetupWizardView: View {
-    @Environment(\.dismiss) private var dismiss
 
     @ObservedObject private var dictation = DictationViewModel.shared
     @ObservedObject private var pluginManager = PluginManager.shared
@@ -345,7 +344,7 @@ struct SetupWizardView: View {
             HomeViewModel.shared.deferSetupWizard()
         }
         SettingsNavigationCoordinator.shared?.navigate(to: .home)
-        dismiss()
+        AppModel.shared.page = .record
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             ManagedAppWindowOpener.shared.open(id: "settings")
@@ -1549,6 +1548,7 @@ struct SetupWizardView: View {
         case .pasteLastTranscription: return dictation.pasteLastTranscriptionHotkeyLabel
         case .recorderToggle: return dictation.recorderToggleHotkeyLabel
         case .undoLastDictation: return dictation.undoLastDictationHotkeyLabel
+        case .kiviEdit: return dictation.hotkeys(for: mode).map { HotkeyService.displayName(for: $0) }.joined(separator: ", ")
         case .restoreRawTranscript: return dictation.restoreRawTranscriptHotkeyLabel
         }
     }
@@ -1564,6 +1564,7 @@ struct SetupWizardView: View {
         case .pasteLastTranscription: return String(localized: "Paste Last Transcription")
         case .recorderToggle: return String(localized: "settings.tab.recorder")
         case .undoLastDictation: return localizedAppText("Undo Last Dictation", de: "Letztes Diktat rückgängig")
+        case .kiviEdit: return "Edit with Kivi"
         case .restoreRawTranscript: return localizedAppText("Restore Raw Transcript", de: "Rohtext wiederherstellen")
         }
     }

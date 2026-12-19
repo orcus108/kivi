@@ -241,7 +241,8 @@ class MinimalIndicatorPanel: NSPanel {
             cachedScreen = screen
         }
 
-        var overlayPosition = overlayPositionProvider()
+        let contentPosition = overlayPositionProvider()
+        var overlayPosition = contentPosition
         let placement: IndicatorPlacement = overlayPosition == .top ? .notchStrip : .nonNotchArea
         if CalendarMeetingCountdownIndicatorPolicy.shouldSuppressForFullscreen(
             normallySuppressed: IndicatorFullscreenSuppressionPolicy.shouldSuppressIndicator(
@@ -262,6 +263,7 @@ class MinimalIndicatorPanel: NSPanel {
             feedbackMessage: actionFeedbackMessage,
             feedbackActionTitle: actionFeedbackActionTitle,
             kiviNoSpeech: DictationViewModel.shared.isNoSpeechFeedback,
+            showMicSettings: DictationViewModel.shared.showMicSettings,
             kiviInsertionRecovery: DictationViewModel.shared.isInsertionRecoveryFeedback
         )
         let panelFrame = IndicatorFeedbackPanelLayout.panelFrame(
@@ -271,7 +273,10 @@ class MinimalIndicatorPanel: NSPanel {
             overlayPosition: overlayPosition
         )
 
-        (contentView as? IndicatorHostingContainerView)?.verticalAnchor = Self.hostingAnchor(for: overlayPosition)
+        // SwiftUI aligns content inside the oversized host using the saved
+        // position. Fullscreen fallback moves only the window. Changing the
+        // host anchor too would clip the top-aligned content out of view.
+        (contentView as? IndicatorHostingContainerView)?.verticalAnchor = Self.hostingAnchor(for: contentPosition)
         setFrame(panelFrame, display: true)
         ignoresMouseEvents = !isFeedbackInteractive
         FloatingPanelSpacePolicy.orderIndicatorFront(

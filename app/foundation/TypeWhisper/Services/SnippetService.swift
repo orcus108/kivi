@@ -168,6 +168,13 @@ final class SnippetService: ObservableObject {
     /// With `deferUsageCountSave`, usage counters stay unsaved until `saveDeferredUsageCounts()`
     /// so the dictation pipeline does not block insertion on a SwiftData save.
     func applySnippets(to text: String, deferUsageCountSave: Bool = false) -> String {
+        for snippet in snippets where snippet.isEnabled && KiviPhrasePattern.usesFields(snippet.trigger) {
+            guard let pattern = KiviPhrasePattern(snippet.trigger, output: snippet.replacement),
+                  let expanded = pattern.expand(text, caseSensitive: snippet.caseSensitive, output: { snippet.processedReplacement() }) else { continue }
+            snippet.usageCount += 1
+            if deferUsageCountSave { hasDeferredUsageCountChanges = true } else { saveUsageCounts() }
+            return expanded
+        }
         var result = text
         var needsSave = false
 
@@ -194,6 +201,21 @@ final class SnippetService: ObservableObject {
             }
         }
 
+        return result
+    }
+
+    func previewPhrase(trigger: String, replacement: String, text: String) -> String {
+        let phrase = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phrase.isEmpty else { return text }
+        let draft = Snippet(trigger: phrase, replacement: replacement)
+        var result = text
+        let output = replacement.lowercased().contains("clipboard}") ? replacement : draft.processedReplacement()
+        if let pattern = KiviPhrasePattern(phrase, output: replacement) {
+            return pattern.expand(text, caseSensitive: false, output: { output }) ?? text
+        }
+        for range in snippetMatchRanges(for: draft, in: text).reversed() {
+            result.replaceSubrange(range, with: output)
+        }
         return result
     }
 

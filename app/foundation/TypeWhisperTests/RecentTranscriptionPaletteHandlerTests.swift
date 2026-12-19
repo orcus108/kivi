@@ -1042,7 +1042,8 @@ private final class PromptPaletteActionPluginSpy: NSObject, ActionPlugin, @unche
 
 @MainActor
 final class SelectionPaletteControllerTests: XCTestCase {
-    func testHostedPaletteDoesNotPropagateSwiftUISizingIntoPanelConstraints() throws {
+    func testPaletteLivesInWorkspaceAndCleansUpOnHide() throws {
+        let before = KiviInlineHost.shared.layers.count
         let controller = SelectionPaletteController()
         controller.show(
             configuration: SelectionPaletteConfiguration(
@@ -1059,15 +1060,11 @@ final class SelectionPaletteControllerTests: XCTestCase {
         )
         defer { controller.hide() }
 
-        let panel = try XCTUnwrap(activePanel(in: controller))
-        let hostingView = try XCTUnwrap(panel.contentView as? any HostingSizingOptionsProviding)
-
-        XCTAssertEqual(hostingView.sizingOptions, [])
-    }
-
-    private func activePanel(in controller: SelectionPaletteController) -> NSPanel? {
-        Mirror(reflecting: controller)
-            .descendant("panel", "some") as? NSPanel
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertEqual(KiviInlineHost.shared.layers.count, before + 1)
+        controller.hide()
+        XCTAssertFalse(controller.isVisible)
+        XCTAssertEqual(KiviInlineHost.shared.layers.count, before)
     }
 }
 

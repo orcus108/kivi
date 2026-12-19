@@ -1446,7 +1446,7 @@ struct CloudFolderSyncSettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .confirmationDialog(
+        .kiviConfirmation(
             String(localized: "premium.window.sync.deleteConfirmationTitle"),
             isPresented: $confirmingSyncFolderDeletion
         ) {
@@ -1457,7 +1457,7 @@ struct CloudFolderSyncSettingsView: View {
         } message: {
             Text(String(localized: "premium.window.sync.deleteConfirmationMessage"))
         }
-        .confirmationDialog(
+        .kiviConfirmation(
             String(localized: "Sync History & Inbox?"),
             isPresented: $confirmingHistorySync
         ) {

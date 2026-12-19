@@ -7,6 +7,7 @@ import Combine
     @Published private(set) var habits: [KiviHabitRule] = []
     @Published private(set) var learningEnabled = false
     @Published private(set) var hasEvidence = false
+    @Published private(set) var outcomes: [KiviTakeOutcome] = []
     @Published var notice: String?
     private let defaults: UserDefaults
     private var subscription: AnyCancellable?
@@ -22,7 +23,7 @@ import Combine
     func refresh() {
         learningEnabled = defaults.bool(forKey: TargetAppCorrectionLearningService.localEnabledKey)
         let samples = KiviEditLearning.samples(defaults)
-        let outcomes = KiviEditLearning.outcomes(defaults)
+        outcomes = KiviEditLearning.outcomes(defaults)
         hasEvidence = !samples.isEmpty || !outcomes.isEmpty
         habits = KiviEditLearning.rules(defaults).sorted { $0.createdAt > $1.createdAt }
         let known = Set(AppModel.shared.services.dictionaryService.entries.filter { $0.type == .correction }.map { $0.original.lowercased() })
@@ -38,7 +39,12 @@ import Combine
         refresh()
     }
 
-    func adopt(_ suggestion: KiviHabitSuggestion) {
+    func adopt(_ suggestion: KiviHabitSuggestion, everywhere: Bool = false) {
+        refresh()
+        guard suggestions.contains(suggestion) else {
+            notice = "The example changed. Please review it again."
+            return
+        }
         if suggestion.kind == .replace {
             let result = AppModel.shared.services.dictionaryService.learnCorrectionsWithResult(
                 [CorrectionSuggestion(original: suggestion.phrase, replacement: suggestion.replacement)])
@@ -47,8 +53,12 @@ import Combine
             // Keep the suggestion from returning if the entry is later edited.
             KiviEditLearning.dismiss(suggestion, defaults: defaults)
         } else {
-            KiviEditLearning.adopt(suggestion, defaults: defaults)
-            notice = "done 🙌 your next dictation in \(suggestion.destination) will follow this."
+            guard let habit = KiviEditLearning.adopt(suggestion, everywhere: everywhere, defaults: defaults) else {
+                notice = "I couldn’t save this habit. Check your preferences."
+                return
+            }
+            let scope = everywhere ? "everywhere" : "in \(habit.destination)"
+            notice = "I’ll use this \(scope) outside Literal mode. You can stop it in preferences."
         }
         refresh()
     }
@@ -64,7 +74,7 @@ import Combine
         // Stopping a habit also means “don’t suggest it again” from the same evidence.
         defaults.set(Array(KiviEditLearning.dismissed(defaults).union([KiviEditLearning.key(habit.kind, habit.destination, habit.phrase, "")])),
                      forKey: KiviEditLearning.dismissedKey)
-        notice = "okay, stopped. I won’t change this in \(habit.destination) any more."
+        notice = "Stopped this habit. Your earlier dictations stay as they were."
         refresh()
     }
 

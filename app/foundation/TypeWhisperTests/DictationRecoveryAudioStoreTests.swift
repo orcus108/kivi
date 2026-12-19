@@ -82,6 +82,8 @@ final class DictationRecoveryAudioStoreTests: XCTestCase {
                 XCTAssertFalse(vm.isInsertionRecoveryFeedback)
             } else {
                 XCTAssertEqual(vm.lastTranscribedText, "recovered words")
+                XCTAssertEqual(vm.actionFeedbackMessage, "Text recovered")
+                XCTAssertEqual(vm.actionFeedbackActionTitle, "Copy")
                 XCTAssertTrue(vm.isInsertionRecoveryFeedback)
             }
             vm.retryNoSpeechRecording()
@@ -119,10 +121,16 @@ final class DictationRecoveryAudioStoreTests: XCTestCase {
         let vm = makeDictationViewModel(appSupportDirectory: directory, modelManager: ModelManagerService(),
             audioRecordingService: AudioRecordingService(recoveryAudioStore: DictationRecoveryAudioStore(directory: directory)))
         vm.showNoSpeechFeedback(recoveryURL: nil)
+        XCTAssertFalse(vm.showMicSettings)
+        XCTAssertNil(vm.actionFeedbackActionTitle)
         vm.retryNoSpeechRecording()
         XCTAssertFalse(vm.canRetryNoSpeech)
         XCTAssertEqual(vm.noSpeechRetryState, .unavailable)
+        vm.handleCancelHotkey()
+        XCTAssertNil(vm.actionFeedbackMessage)
         vm.showNoSpeechFeedback(recoveryURL: directory.appendingPathComponent("missing.wav"))
+        XCTAssertTrue(vm.showMicSettings)
+        XCTAssertEqual(vm.actionFeedbackActionTitle, "Check audio")
         vm.retryNoSpeechRecording()
         for _ in 0..<200 where vm.noSpeechRetryState == .checking {
             try await Task.sleep(for: .milliseconds(5))

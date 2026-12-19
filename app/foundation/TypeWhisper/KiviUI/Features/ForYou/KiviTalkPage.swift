@@ -8,8 +8,12 @@ struct KiviTalkPage: View {
     @StateObject private var noticed = KiviNoticedModel()
     @State private var composerFocused = false
     @State private var composerCaretRequest: UUID?
-    @State private var showSavedInstructions = false
+    @State var showSavedInstructions = false
+    @State private var showExistingRules = false
     @State private var showLearned = false
+    @State var clearingChatID: UUID?
+    @FocusState private var cancelFocused: Bool
+    @State private var dataMenu: ChatDataMenu?
     @State private var removingChange: UUID?
     @State private var composerHeight: CGFloat = 26
     @State private var awaitingSample = false
@@ -19,14 +23,16 @@ struct KiviTalkPage: View {
     @State private var mascotHoverTask: Task<Void, Never>?
     @State private var mascotHeart = false
     @State private var mascotHeartTask: Task<Void, Never>?
-    @State private var usedOwnWords = false
+    @State private var exampleDraft = ""
+    @State private var exampleFocus = false
+    @State private var exampleHeight: CGFloat = 120
     @State private var followingLatest = true
     @State private var scrollRequest = UUID()
-    /// The bird hands off between the chat's floating mascot and the header of "what kivi does for you".
+    /// The bird hands off between the chat's floating mascot and the header of "your preferences".
     @Namespace private var birdSpace
 
     private var reduceMotion: Bool { systemReduceMotion || model.saved.reduceMotion }
-    private var previewRunning: Bool { conversation.busy && conversation.proposal != nil }
+    private var previewRunning: Bool { conversation.busy && !conversation.requestingReply && conversation.proposal != nil }
 
     private var isEmpty: Bool { conversation.messages.isEmpty && conversation.proposal == nil }
 
@@ -34,44 +40,44 @@ struct KiviTalkPage: View {
         VStack(spacing: 0) {
             if showLearned {
                 VStack(spacing: 0) {
-                    header
+                    header.disabled(dataMenu != nil)
                     KiviDoesForYouView(conversation: conversation, noticed: noticed, removingChange: $removingChange,
-                                       birdSpace: reduceMotion ? nil : birdSpace, reduceMotion: reduceMotion) { setLearned(false) }
+                                       birdSpace: reduceMotion ? nil : birdSpace, reduceMotion: reduceMotion, menu: $dataMenu)
                 }
                 // The page rises slightly as it fades in, and sinks a little as it leaves.
                 .transition(reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .offset(y: 10)),
                                                                   removal: .opacity.combined(with: .offset(y: 6))))
             } else {
               VStack(spacing: 0) {
-                thread.overlay(alignment: .top) {
-                    ZStack(alignment: .top) {
-                        // Messages dim gently as they scroll under Kivi, like ChatGPT's mascot: no frosting, just a light black fade.
-                        LinearGradient(stops: [.init(color: KiviTheme.background.opacity(0.6), location: 0),
-                                               .init(color: KiviTheme.background.opacity(0.35), location: 0.55),
-                                               .init(color: KiviTheme.background.opacity(0), location: 1)],
-                                       startPoint: .top, endPoint: .bottom)
-                            .frame(height: 120)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                        mascot
-                    }
-                }
-                inputBar
+                  toolbar
+                  if welcome {
+                      landing
+                  } else {
+                      thread
+                      if !awaitingSample { inputBar }
+                  }
+              }
+              .disabled(clearingChatID != nil).accessibilityHidden(clearingChatID != nil)
+              .overlay(alignment: .topLeading) {
+                  if let id = clearingChatID {
+                      Color.black.opacity(0.18).onTapGesture { dismissClear() }.accessibilityHidden(true)
+                      clearConfirmation(id).padding(.leading, 22).padding(.top, 60)
+                  }
               }
               .transition(.opacity)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(KiviEscapeCapture(enabled: showLearned || conversation.busy || conversation.listening || conversation.transcribing) { handleEscape() })
+        .background(KiviEscapeCapture(enabled: clearingChatID != nil || showLearned || showSavedInstructions || awaitingSample || conversation.busy || conversation.listening || conversation.transcribing) { handleEscape() })
         .onAppear { composerFocused = true; noticed.refresh() }
-        .onDisappear { conversation.cancelVoice() }
+        .onDisappear { conversation.cancelVoice(); clearingChatID = nil }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             conversation.refreshChangesIfNeeded()
         }
         .onChange(of: conversation.chatID) {
-            removingChange = nil; showSavedInstructions = false
+            clearingChatID = nil; removingChange = nil; showSavedInstructions = false
             followingLatest = true; scrollRequest = UUID(); composerCaretRequest = UUID()
         }
-        .onChange(of: conversation.proposal?.id) { showSavedInstructions = false; awaitingSample = false; usedOwnWords = false }
+        .onChange(of: conversation.proposal?.id) { showSavedInstructions = false; awaitingSample = false; exampleDraft = "" }
         .onChange(of: showLearned) { removingChange = nil }
         .onExitCommand(perform: handleEscape)
         .onChange(of: conversation.messages.last?.id) {
@@ -82,6 +88,107 @@ struct KiviTalkPage: View {
         .onChange(of: conversation.busy) { if conversation.busy { announce(conversation.status) } }
     }
 
+    private var welcome: Bool { isEmpty && noticed.suggestions.isEmpty && !conversation.busy }
+    private var saved: [KiviTalkChangeRecord] { conversation.changes.filter { $0.state == .saved } }
+    private var canClear: Bool {
+        conversation.canSwitchChat && conversation.chatError == nil &&
+            (!conversation.messages.isEmpty || !conversation.draft.isEmpty || conversation.recoveredVoiceText != nil || conversation.proposal != nil)
+    }
+
+    private func dismissClear() {
+        clearingChatID = nil
+        if awaitingSample { exampleFocus = true } else { composerFocused = true }
+    }
+
+    private func clearConfirmation(_ id: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Clear this chat?").font(KiviType.title).accessibilityAddTraits(.isHeader)
+            Text("This permanently deletes the messages and draft in this chat. Saved preferences stay.")
+                .font(KiviType.body).lineSpacing(3).foregroundStyle(KiviTheme.ink.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Spacer()
+                Button("cancel") { dismissClear() }.buttonStyle(KiviButton(.secondary)).focused($cancelFocused)
+                Button("clear chat") {
+                    guard id == conversation.chatID, canClear else { return }
+                    conversation.deleteChat(id)
+                    dismissClear()
+                }.buttonStyle(KiviButton(.destructive)).disabled(!canClear || id != conversation.chatID)
+            }.padding(.top, 10)
+        }.padding(19).frame(width: 328, alignment: .leading).foregroundStyle(KiviTheme.ink)
+            .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(KiviTheme.ink.opacity(0.12)))
+            .shadow(color: .black.opacity(0.22), radius: 18, y: 7)
+            .accessibilityElement(children: .contain)
+            .onAppear { cancelFocused = true }
+    }
+
+    private var toolbar: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Button {
+                    composerFocused = false; exampleFocus = false
+                    clearingChatID = conversation.chatID
+                } label: {
+                    Label("clear chat", systemImage: "trash")
+                }.buttonStyle(KiviButton(.quiet, size: .small)).disabled(!canClear)
+                Spacer()
+                Button { setLearned(true) } label: {
+                    Label("preferences", systemImage: "slider.horizontal.3")
+                }.buttonStyle(KiviButton(.quiet, size: .small)).disabled(!conversation.canSwitchChat)
+            }.frame(minHeight: welcome ? 26 : 66).overlay {
+                if !welcome {
+                    Button { setLearned(true) } label: {
+                        KiviMascotStage(pose: mascotPose, size: 66, reduceMotion: reduceMotion, look: mascotLook)
+                            .kiviBirdHandoff(birdSpace, enabled: !reduceMotion)
+                    }.buttonStyle(KiviPressStyle()).disabled(!conversation.canSwitchChat)
+                        .accessibilityLabel("your preferences")
+                }
+            }
+        }.padding(.horizontal, 22).padding(.vertical, 14)
+    }
+
+    private var landing: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 0) {
+                    mascot
+                    Text(saved.isEmpty ? "how should Kivi write for you?" : "what would you change?")
+                        .font(KiviTheme.greeting(40)).foregroundStyle(KiviTheme.ink)
+                        .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+                    Text(saved.isEmpty ? "Tell me what to change. You’ll see an example before you decide."
+                         : "Pick an app and tell me how you’d like to sound.")
+                        .font(KiviType.callout).foregroundStyle(KiviTheme.ink.opacity(0.72))
+                        .multilineTextAlignment(.center).padding(.top, 10)
+                    inputBar.padding(.top, 18)
+                    feedback
+                    if conversation.draft.isEmpty && !conversation.listening && !conversation.transcribing {
+                        let item = "Use a warmer tone in Mail"
+                        Button {
+                            conversation.draft = item
+                            composerCaretRequest = UUID()
+                            composerFocused = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                let app = "Mail"
+                                if let icon = KiviAppIconCache.shared.icon(for: app) {
+                                    Image(nsImage: icon).resizable().frame(width: 22, height: 22)
+                                } else {
+                                    Image(systemName: "text.quote").foregroundStyle(KiviTheme.green).frame(width: 22)
+                                }
+                                Text(item).font(KiviType.body).foregroundStyle(KiviTheme.ink.opacity(0.88)).multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "arrow.up.left").foregroundStyle(KiviTheme.muted)
+                            }.frame(maxWidth: 440).contentShape(Rectangle())
+                        }.buttonStyle(KiviButton(.row)).help("insert example to edit")
+                    }
+                }.padding(.horizontal, 24).frame(maxWidth: 720)
+                    .padding(.bottom, 56).frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            }
+        }
+    }
+
+
     private var thread: some View {
         GeometryReader { viewport in
             ScrollViewReader { proxy in
@@ -89,13 +196,23 @@ struct KiviTalkPage: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 3) {
                             Spacer(minLength: 0)
+                            let anchor = conversation.messages.last(where: { $0.preference != nil })?.id
                             ForEach(conversation.messages) { message in
-                                messageView(message).padding(.top, startsTurn(message) ? KiviSpace.s12 : 0)
+                                if message.preference == nil {
+                                    messageView(message).padding(.top, startsTurn(message) ? KiviSpace.s12 : 0)
+                                } else if message.id == anchor, let proposal = conversation.proposal {
+                                    kiviBubble(conversation.previewIntroduction).padding(.top, 12)
+                                    proposalMessages(proposal).padding(.top, 5).id("active-preview")
+                                } else if let past = message.preference, neighbour(message, 1)?.role == "user" {
+                                    Text(Self.appList(past.apps) + " · " + past.instructions)
+                                        .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
+                                        .fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                                }
                             }
-                            if let proposal = conversation.proposal {
-                                proposalMessages(proposal).padding(.top, 3)
+                            if anchor == nil, let proposal = conversation.proposal {
+                                proposalMessages(proposal).padding(.top, 10).id("active-preview")
                             }
-                            if conversation.proposal == nil, let preference = conversation.archivedPreference {
+                            if conversation.proposal == nil, let preference = conversation.archivedPreference, conversation.archivedPreferenceState == "not saved" {
                                 VStack(alignment: .leading, spacing: KiviSpace.s12) {
                                     HStack(spacing: KiviSpace.s8) {
                                         Text(preference.apps.joined(separator: " · ")).foregroundStyle(KiviTheme.ink)
@@ -103,8 +220,10 @@ struct KiviTalkPage: View {
                                     }.font(KiviType.caption)
                                     Text(preference.instructions).font(KiviType.body).foregroundStyle(KiviTheme.ink)
                                     if conversation.archivedPreferenceState == "not saved" {
-                                        Button("review it again") { conversation.reviewArchivedPreference() }
-                                            .buttonStyle(KiviButton()).disabled(!conversation.canSwitchChat)
+                                        HStack {
+                                            Button("review") { conversation.reviewArchivedPreference() }.buttonStyle(KiviButton())
+                                            discardButton
+                                        }.disabled(!conversation.canSwitchChat)
                                     }
                                 }.padding(.leading, Self.avatarIndent)
                             }
@@ -116,23 +235,22 @@ struct KiviTalkPage: View {
                                 }.padding(.top, KiviSpace.s8)
                                     .accessibilityElement(children: .ignore).accessibilityLabel("Kivi is typing")
                             }
-                            if conversation.undoReceipt != nil {
+                            if conversation.undoReceipt != nil && conversation.archivedPreferenceState == "saved" && conversation.proposal == nil && !conversation.busy {
                                 HStack(spacing: KiviSpace.s12) {
                                     Button("undo") { conversation.undo() }.buttonStyle(KiviChipStyle())
-                                    Button("see everything kivi does") { setLearned(true) }
-                                        .buttonStyle(KiviButton(.quiet, size: .small))
+
                                 }.padding(.leading, Self.avatarIndent)
                                     .disabled(conversation.busy || conversation.listening || conversation.transcribing)
                             }
                             feedback.padding(.leading, Self.avatarIndent)
-                            if conversation.proposal == nil && !conversation.busy { kiviNow.padding(.top, conversation.messages.isEmpty ? 0 : KiviSpace.s12) }
+                            if conversation.proposal == nil && !conversation.busy && !conversation.canRetry { kiviNow.padding(.top, conversation.messages.isEmpty ? 0 : KiviSpace.s12) }
                             Color.clear.frame(height: 1).id("talk-bottom")
                                 .background {
                                     GeometryReader { marker in
                                         Color.clear.preference(key: KiviTalkBottomKey.self, value: marker.frame(in: .named("kivi-talk-thread")).maxY)
                                     }
                                 }
-                        }.frame(maxWidth: Self.column, alignment: .leading).padding(.horizontal, KiviSpace.s40).padding(.top, 120).padding(.bottom, KiviSpace.s16)
+                        }.frame(maxWidth: Self.column, alignment: .leading).padding(.horizontal, KiviSpace.s40).padding(.top, 12).padding(.bottom, KiviSpace.s16)
                             .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .bottom)
                     }
                     .coordinateSpace(name: "kivi-talk-thread")
@@ -141,7 +259,10 @@ struct KiviTalkPage: View {
                         followingLatest = bottom <= viewport.size.height + 80
                     }
                     .onAppear { proxy.scrollTo("talk-bottom", anchor: .bottom) }
-                    .onChange(of: scrollRequest) { proxy.scrollTo("talk-bottom", anchor: .bottom) }
+                    .onChange(of: scrollRequest) {
+                        if awaitingSample { proxy.scrollTo("active-preview", anchor: .center) }
+                        else { proxy.scrollTo("talk-bottom", anchor: .bottom) }
+                    }
                     .onChange(of: conversation.messages.count) { if followingLatest { proxy.scrollTo("talk-bottom", anchor: .bottom) } }
                     .onChange(of: conversation.proposal?.id) { if followingLatest { proxy.scrollTo("talk-bottom", anchor: .bottom) } }
                     .onChange(of: conversation.previewedSample) { if followingLatest { proxy.scrollTo("talk-bottom", anchor: .bottom) } }
@@ -160,87 +281,62 @@ struct KiviTalkPage: View {
 
     // MARK: Kivi speaks first
 
-    /// What Kivi says right now: one thing it noticed, or a hello when the conversation is new.
+    /// A detected habit takes priority over generic starters.
     @ViewBuilder private var kiviNow: some View {
         if let suggestion = noticed.suggestions.first {
-            VStack(alignment: .leading, spacing: KiviSpace.s8) {
-                kiviBubble(Self.noticedLine(suggestion), tail: true)
-                VStack(alignment: .leading, spacing: KiviSpace.s12) {
-                    HStack(alignment: .top, spacing: KiviSpace.s12) {
-                        Text(excerpt(suggestion.example.original)).foregroundStyle(KiviTheme.muted).strikethrough(color: KiviTheme.muted.opacity(0.6))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(KiviTheme.green).accessibilityHidden(true)
-                        Text(excerpt(suggestion.example.edited)).foregroundStyle(KiviTheme.ink)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }.font(KiviType.footnote).lineLimit(3)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Example. I typed: \(excerpt(suggestion.example.original)). You changed it to: \(excerpt(suggestion.example.edited))")
-                    HStack(spacing: KiviSpace.s8) {
-                        Button("yes, " + suggestion.action.prefix(1).lowercased() + suggestion.action.dropFirst()) { answer(suggestion, yes: true) }
-                            .buttonStyle(KiviChipStyle(prominent: true))
-                        Button("nah, leave it") { answer(suggestion, yes: false) }.buttonStyle(KiviChipStyle())
-                    }.disabled(conversation.busy || conversation.listening || conversation.transcribing)
-                }.padding(KiviSpace.s12).frame(maxWidth: 520, alignment: .leading)
-                    .background(Self.bubbleGrey, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: KiviRadius.card).stroke(KiviTheme.line))
-                    .padding(.leading, Self.avatarIndent)
-            }
-        } else if isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-                if Self.isLateNight() {
-                    kiviBubble("oh, you’re up late. me too, apparently 😴", tail: false)
-                }
-                if noticed.learningEnabled {
-                    kiviBubble("hey, I’m kivi 👋", tail: false)
-                    kiviBubble("I keep an eye on how you fix what I type. spot a pattern and I’ll tell you here, so you never have to fix it twice", tail: false)
+            VStack(alignment: .leading, spacing: 14) {
+                Label("noticed in your edits", systemImage: "eye")
+                    .font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.green)
+                Text(suggestion.title).font(KiviType.title).foregroundStyle(KiviTheme.ink)
+                Text(suggestion.evidence).font(KiviType.body).foregroundStyle(KiviTheme.ink.opacity(0.75))
+                if suggestion.kind == .replace {
+                    comparison(suggestion.phrase, suggestion.replacement)
                 } else {
-                    kiviBubble("hey, I’m kivi 👋", tail: false)
-                    kiviBubble("want me to learn from how you fix what I type? like a word I keep getting wrong, or a full stop you always delete", tail: false)
-                    kiviBubble("I only look at text I typed, and it never leaves this Mac", tail: false)
+                    comparison(suggestion.example.original, suggestion.preview)
+                    Text(suggestion.allowsEverywhere
+                         ? "You also do this elsewhere. Choose where to use it for future dictations outside Literal mode."
+                         : "Only for future dictations here, outside Literal mode.")
+                        .font(KiviType.footnote).foregroundStyle(KiviTheme.muted)
                 }
-                kiviBubble("or just tell me what you’d like done differently. I’m all ears", tail: true)
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: KiviSpace.s8) { greetingReplies }
-                    VStack(alignment: .leading, spacing: KiviSpace.s8) { greetingReplies }
-                }.padding(.leading, Self.avatarIndent).padding(.top, KiviSpace.s8)
-            }
+                    HStack { habitActions(suggestion) }
+                    VStack(alignment: .leading) { habitActions(suggestion) }
+                }.disabled(conversation.busy || conversation.listening || conversation.transcribing)
+            }.padding(20).frame(maxWidth: 600, alignment: .leading)
+                .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).stroke(KiviTheme.line))
         }
     }
 
-    @ViewBuilder private var greetingReplies: some View {
-        if !noticed.learningEnabled {
-            Button("yes, learn from my edits") { noticed.turnOnLearning() }
-                .buttonStyle(KiviChipStyle(prominent: true))
+    @ViewBuilder private func habitActions(_ suggestion: KiviHabitSuggestion) -> some View {
+        Button(suggestion.action) { answer(suggestion, yes: true) }.buttonStyle(KiviChipStyle(prominent: true))
+        if suggestion.allowsEverywhere {
+            Button("Use everywhere") { answer(suggestion, yes: true, everywhere: true) }
+                .buttonStyle(KiviButton(.quiet))
         }
-        suggestion("keep my wording in ChatGPT and Claude")
-        suggestion("make my Slack messages more casual")
+        Button("no thanks") { answer(suggestion, yes: false) }.buttonStyle(KiviButton(.quiet))
     }
 
     private static func noticedLine(_ suggestion: KiviHabitSuggestion) -> String {
-        "oh, I noticed something 👀\n\n" + suggestion.title + " (" + suggestion.evidence.lowercased() + "). want me to just do that for you?"
+        suggestion.title + " (" + suggestion.evidence.lowercased() + "). Want me to remember this?"
     }
 
-    private func answer(_ suggestion: KiviHabitSuggestion, yes: Bool) {
+    private func answer(_ suggestion: KiviHabitSuggestion, yes: Bool, everywhere: Bool = false) {
         let question = Self.noticedLine(suggestion)
         let reply: String
         let you: String
         if yes {
-            you = "yes please"
-            noticed.adopt(suggestion)
+            you = everywhere ? "Use everywhere" : suggestion.action
+            noticed.adopt(suggestion, everywhere: everywhere)
             reply = noticed.notice ?? "done 🙌"
         } else {
-            you = "nah, leave it"
+            you = "no thanks"
             noticed.dismiss(suggestion)
             reply = "no worries, I’ll leave it as it is"
         }
         noticed.notice = nil
         followingLatest = true
         conversation.recordLocalExchange([("assistant", question), ("user", you), ("assistant", reply)])
-    }
-
-    private func excerpt(_ text: String) -> String {
-        let flat = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
-        return flat.count > 140 ? String(flat.prefix(140)) + "…" : flat
     }
 
     // MARK: Bubbles
@@ -266,7 +362,7 @@ struct KiviTalkPage: View {
     private func kiviRow<Content: View>(avatar: Bool = true, @ViewBuilder _ content: () -> Content) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
             content()
-            Spacer(minLength: 120)
+            Spacer(minLength: 60)
         }
     }
 
@@ -289,22 +385,18 @@ struct KiviTalkPage: View {
     }
 
     private func sendMessage() {
-        if awaitingSample, conversation.proposal != nil {
-            let text = conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, text.count <= 2000, !conversation.busy else { return }
-            conversation.sample = text; conversation.draft = ""
-            awaitingSample = false; usedOwnWords = true; followingLatest = true; scrollRequest = UUID()
-            conversation.preview(); composerFocused = true
-            return
-        }
-        guard conversation.canSend else { return }
+        guard clearingChatID == nil, !awaitingSample, conversation.canSend else { return }
         followingLatest = true; scrollRequest = UUID()
-        conversation.send(); composerFocused = true
+        showSavedInstructions = false; conversation.send(); composerFocused = true
     }
 
     private func handleEscape() {
-        if removingChange != nil { removingChange = nil }
+        if clearingChatID != nil { dismissClear() }
+        else if dataMenu != nil { dataMenu = nil }
+        else if removingChange != nil { removingChange = nil }
         else if showLearned { setLearned(false) }
+        else if showSavedInstructions { showSavedInstructions = false }
+        else if awaitingSample { finishExample() }
         else if conversation.listening || conversation.transcribing { conversation.cancelVoice() }
         else if conversation.busy { conversation.stop() }
         else { composerFocused = false }
@@ -316,18 +408,18 @@ struct KiviTalkPage: View {
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
-    /// Opens or closes "what kivi does for you": a quick ease-out in, a slightly quicker one back.
+    /// Opens or closes "your preferences": a quick ease-out in, a slightly quicker one back.
     private func setLearned(_ open: Bool) {
         let animation: Animation = reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(open ? 0.28 : 0.2)
         withAnimation(animation) { showLearned = open }
-        if !open { composerFocused = true }
+        if !open { if awaitingSample { exampleFocus = true } else { composerFocused = true } }
     }
 
-    /// Back from "what kivi does for you".
+    /// Back from "your preferences".
     private var header: some View {
         HStack {
             Button { setLearned(false) } label: {
-                Label("back to kivi", systemImage: "chevron.left")
+                Label("back to chat", systemImage: "chevron.left")
             }.buttonStyle(KiviButton(.quiet, size: .small))
             Spacer()
         }.padding(.horizontal, KiviSpace.s24).padding(.top, KiviSpace.s16).padding(.bottom, KiviSpace.s8)
@@ -339,16 +431,9 @@ struct KiviTalkPage: View {
             guard !(conversation.busy || conversation.listening || conversation.transcribing) else { return }
             setLearned(true)
         } label: {
-            ZStack(alignment: .bottom) {
-                KiviMascotStage(pose: mascotPose, size: 66, reduceMotion: reduceMotion, look: mascotLook)
-                    .kiviBirdHandoff(birdSpace, enabled: !reduceMotion)
-                    .padding(.bottom, 14)
-                Text("kivi").font(KiviType.bodyStrong).foregroundStyle(KiviTheme.ink)
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(KiviTheme.background.opacity(0.92), in: Capsule())
-                    .overlay(Capsule().stroke(KiviTheme.line))
-            }
-            .frame(width: 110, height: 104)
+            KiviMascotStage(pose: mascotPose, size: 90, reduceMotion: reduceMotion, look: mascotLook)
+                .kiviBirdHandoff(birdSpace, enabled: !reduceMotion)
+                .frame(width: 110, height: 104)
             .contentShape(Rectangle())
         }.buttonStyle(KiviPressStyle())
             // A fixed hover box, so the bird's hop can't move the pointer out of it and make it flicker.
@@ -358,8 +443,8 @@ struct KiviTalkPage: View {
             .background(KiviPointerTracker { point in trackPointer(point) }
                 .frame(width: Self.lookArea.width, height: Self.lookArea.height))
             .onChange(of: conversation.undoReceipt?.changeID) { _, saved in if saved != nil { flashHeart() } }
-            .help("what kivi does for you")
-            .accessibilityLabel("kivi: what kivi does for you")
+            .help("your preferences")
+            .accessibilityLabel("kivi: your preferences")
             .padding(.top, KiviSpace.s12)
     }
 
@@ -370,7 +455,7 @@ struct KiviTalkPage: View {
         if conversation.busy { return .writing }
         if mascotHeart { return .heart }
         if conversation.error != nil || conversation.previewError != nil { return .confused }
-        if let proposal = conversation.proposal, conversation.proposalIsCurrent, previewUnchanged(proposal) { return .confused }
+        if conversation.unchangedPreview && conversation.keepsWords { return .idle }
         if conversation.proposal == nil && !noticed.suggestions.isEmpty { return .reading }
         if Self.isLateNight() { return .sleepy }
         return .idle
@@ -447,15 +532,15 @@ struct KiviTalkPage: View {
                 if conversation.busy {
                     roundButton("stop.fill", label: "stop response", filled: false) { conversation.stop() }
                 } else if conversation.listening {
-                    roundButton("arrow.up", label: "finish recording", filled: true) { conversation.toggleVoice(model.services.dictationViewModel) }
+                    roundButton("checkmark", label: "finish recording", filled: true) { conversation.toggleVoice(model.services.dictationViewModel) }
                 } else if !voiceActive {
                     roundButton("arrow.up", label: "send message", filled: hasText, action: sendMessage)
-                        .disabled(!conversation.canSend && !(awaitingSample && hasText))
+                        .disabled(!conversation.canSend || awaitingSample)
                 }
             }
-            .padding(.leading, KiviSpace.s20).padding(.trailing, KiviSpace.s6).padding(.vertical, KiviSpace.s6)
+            .padding(.leading, KiviSpace.s20).padding(.trailing, KiviSpace.s6).padding(.vertical, welcome ? 12 : 8)
             .background(Self.bubbleGrey, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(composerFocused ? KiviTheme.green.opacity(0.35) : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(composerFocused ? KiviTheme.green.opacity(0.55) : KiviTheme.line))
             if conversation.draft.count > 1800 {
                 Text("\(conversation.draft.count)/2000").font(KiviType.caption)
                     .foregroundStyle(conversation.draft.count > 2000 ? KiviTheme.danger : KiviTheme.muted)
@@ -501,7 +586,15 @@ struct KiviTalkPage: View {
                         Button("dismiss") { conversation.dismissRecoveredVoiceText() }.buttonStyle(KiviButton(.quiet, size: .small))
                     }
                 }
-                if conversation.canRetry {
+                if conversation.needsFreshTopic {
+                    if conversation.draft.isEmpty {
+                        Button("start fresh with my last request") {
+                            conversation.startFreshTopic(); composerFocused = true
+                        }.buttonStyle(KiviChipStyle(prominent: true))
+                    } else {
+                        Text("Copy and clear your draft to recover the previous request.")
+                    }
+                } else if conversation.canRetry {
                     HStack(spacing: KiviSpace.s20) {
                         Button("try again") { followingLatest = true; conversation.retry(); composerFocused = true }
                             .buttonStyle(KiviButton(.quiet, size: .small))
@@ -517,17 +610,12 @@ struct KiviTalkPage: View {
         }
     }
 
-    /// Tapping a suggestion sends exactly what it says, like a quick reply.
-    private func suggestion(_ text: String) -> some View {
-        Button { conversation.draft = text; sendMessage() } label: {
-            Text(text).font(KiviType.footnote)
-        }.buttonStyle(KiviChipStyle()).disabled(conversation.busy || conversation.listening || conversation.transcribing)
-    }
-
     private func messageView(_ message: KiviTalkMessage) -> some View {
         let last = endsTurn(message)
         return Group {
-            if message.role == "user" {
+            if message.startsNewContext == true {
+                Text(message.text).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).frame(maxWidth: .infinity)
+            } else if message.role == "user" {
                 userBubble(message.text, tail: last)
             } else {
                 kiviBubble(message.text, tail: last)
@@ -550,100 +638,148 @@ struct KiviTalkPage: View {
         return next.role != message.role
     }
 
-    // MARK: A suggestion, told as messages
+    // MARK: Review a style
 
-    /// Kivi explains the change the way a friend would text it: the rule, an example, what the app gets,
-    /// then quick replies. Saving still needs a finished preview, exactly as before.
-    @ViewBuilder private func proposalMessages(_ proposal: KiviTalkProposal) -> some View {
-        let apps = Self.appList(proposal.apps)
+    private func proposalMessages(_ proposal: KiviTalkProposal) -> some View {
         let results = previewGroups(proposal)
-        let unchanged = previewUnchanged(proposal)
-        let blocked = conversation.busy || conversation.listening || conversation.transcribing
-        VStack(alignment: .leading, spacing: 3) {
-            kiviBubble("for \(apps), I’d go with: “\(proposal.instructions)”", tail: usedOwnWords && conversation.proposalIsCurrent)
-            if !conversation.proposalIsCurrent {
-                kiviBubble("oh wait, your writing settings changed since then. let me try that again", tail: true)
-                quickReplies {
-                    Button("try again") { conversation.refreshProposal() }.buttonStyle(KiviChipStyle(prominent: true))
-                        .disabled(!conversation.canSwitchChat)
-                    Button("no") { conversation.discardProposal(); composerFocused = true }.buttonStyle(KiviChipStyle())
-                }
-            } else {
-                if usedOwnWords {
-                    userBubble(conversation.sample, tail: true).padding(.vertical, KiviSpace.s8)
-                } else {
-                    kiviBubble("so say you dictate this:", tail: false)
-                    quoteBubble(conversation.sample, result: false)
-                }
-                if previewRunning {
-                    kiviRow {
-                        KiviTypingDots(reduceMotion: reduceMotion).padding(.horizontal, 15).padding(.vertical, 13)
-                            .background(Self.bubbleGrey, in: bubble(kivi: true, tail: true))
-                    }.accessibilityElement(children: .ignore).accessibilityLabel("Kivi is trying it")
-                } else if let failure = conversation.previewError {
-                    kiviBubble(failure, tail: true)
-                } else if results.isEmpty {
-                    kiviBubble("want to see what \(apps) would get?", tail: true)
-                } else if unchanged {
-                    kiviBubble("hmm, that came out exactly the same, so I can’t really show you a difference with this one 😅\n\ntry your own words, or tell me a bit more?", tail: true)
-                } else {
-                    kiviBubble(results.count > 1 ? "here’s what each app would get:" : "\(apps) would get:", tail: false)
-                    ForEach(Array(results.enumerated()), id: \.element.text) { index, result in
-                        quoteBubble(result.text, result: true, label: results.count > 1 ? Self.appList(result.apps) : nil, tail: index == results.count - 1)
-                    }
-                }
-
-                if awaitingSample {
-                    kiviBubble("go for it. send me something you’d actually say and I’ll show you what \(apps) gets", tail: true).padding(.top, KiviSpace.s8)
-                    quickReplies {
-                        Button("never mind") { awaitingSample = false }.buttonStyle(KiviChipStyle())
-                    }
-                } else if !previewRunning {
-                    quickReplies {
-                        if conversation.previewError != nil || results.isEmpty {
-                            Button(conversation.previewError != nil ? "try again" : "show me") { conversation.preview() }
-                                .buttonStyle(KiviChipStyle(prominent: true)).disabled(!canPreview)
-                        } else if unchanged {
-                            Button("try my own words") { startOwnWords() }.buttonStyle(KiviChipStyle(prominent: true))
-                            Button("save anyway") { conversation.apply() }.buttonStyle(KiviChipStyle()).disabled(!conversation.canApply)
-                        } else {
-                            Button("save it") { conversation.apply() }
-                                .buttonStyle(KiviChipStyle(prominent: true)).disabled(!conversation.canApply)
-                                .help("save this for \(apps)").accessibilityLabel("save it for \(apps)")
-                            Button("try my own words") { startOwnWords() }.buttonStyle(KiviChipStyle())
+        let current = appRules(proposal)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                if let first = proposal.apps.first { AppGlyph(name: first, size: 22) }
+                Text(Self.appList(proposal.apps)).font(KiviType.calloutStrong)
+                Spacer()
+                if !awaitingSample {
+                    Button {
+                        withAnimation(reduceMotion ? nil : KiviMotion.out(0.18)) {
+                            showExistingRules = false
+                            showSavedInstructions.toggle()
                         }
-                        Button("no") { conversation.discardProposal(); composerFocused = true }.buttonStyle(KiviChipStyle())
-                    }.disabled(blocked)
-                }
-
-                let current = appRules(proposal)
-                if !current.isEmpty && !awaitingSample {
-                    VStack(alignment: .leading, spacing: KiviSpace.s6) {
-                        Button(showSavedInstructions ? "hide your current \(apps) rules" : "your other \(apps) rules stay; this one wins if they disagree") { showSavedInstructions.toggle() }
-                            .buttonStyle(KiviButton(.quiet, size: .small))
-                        if showSavedInstructions {
-                            Text(current).font(KiviType.footnote).foregroundStyle(KiviTheme.muted).textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true).padding(.leading, KiviSpace.s8)
-                        }
-                    }.padding(.leading, Self.avatarIndent - KiviSpace.s8).padding(.top, KiviSpace.s4)
+                    } label: {
+                        HStack(spacing: 5) {
+                            if showSavedInstructions { Image(systemName: "arrow.left") }
+                            Text(showSavedInstructions ? "preview" : "view rule")
+                            if !showSavedInstructions { Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium)) }
+                        }.font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.ink.opacity(0.75))
+                    }.buttonStyle(KiviButton(.row, size: .small))
                 }
             }
+            if awaitingSample {
+                exampleEditor
+            } else if showSavedInstructions {
+                ruleDetail(proposal, current: current)
+            } else if !conversation.proposalIsCurrent {
+                Text("Your writing settings changed.")
+                HStack {
+                    Button("refresh preview") { conversation.refreshProposal() }.buttonStyle(KiviChipStyle(prominent: true))
+                    discardButton
+                }
+            } else if previewRunning {
+                Text("trying your example…").foregroundStyle(KiviTheme.muted)
+            } else {
+                if results.isEmpty {
+                    Text(conversation.previewError ?? "Preview stopped.").fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(results, id: \.text) { result in
+                        if results.count > 1 {
+                            Text(Self.appList(result.apps)).font(KiviType.footnoteStrong).foregroundStyle(KiviTheme.green)
+                        }
+                        if result.text == conversation.sample.trimmingCharacters(in: .whitespacesAndNewlines) {
+                            Text(result.text).font(KiviType.callout).lineSpacing(3).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(conversation.keepsWords ? "Wording preserved" : "No change in this example.")
+                                .font(KiviType.body).foregroundStyle(KiviTheme.ink.opacity(0.75))
+                        } else {
+                            comparison(conversation.sample, result.text)
+                        }
+                    }
+                }
+                let emphasizeExample = conversation.unchangedPreview && !conversation.keepsWords
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { previewActions(empty: results.isEmpty, emphasizeExample: emphasizeExample) }
+                    VStack(alignment: .leading) { previewActions(empty: results.isEmpty, emphasizeExample: emphasizeExample) }
+                }
+            }
+        }.font(KiviType.body).foregroundStyle(KiviTheme.ink)
+            .padding(18).frame(maxWidth: 660, alignment: .leading)
+            .background(KiviTheme.panel, in: RoundedRectangle(cornerRadius: 18))
+            .disabled(conversation.busy || conversation.listening || conversation.transcribing)
+    }
+
+    private func ruleDetail(_ proposal: KiviTalkProposal, current: String) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(proposal.instructions)
+                .font(KiviType.titleRegular).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled).padding(.leading, 14)
+                .overlay(alignment: .leading) { Capsule().fill(KiviTheme.green).frame(width: 3) }
+            if !current.isEmpty {
+                Button {
+                    showExistingRules.toggle()
+                } label: {
+                    Label("existing rules", systemImage: showExistingRules ? "chevron.down" : "chevron.right")
+                }.buttonStyle(KiviButton(.quiet, size: .small))
+                if showExistingRules {
+                    Text(current).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Text("The new rule takes priority.").font(KiviType.footnote)
+                }
+            }
+            KiviCardDivider()
+            Label("Styles only. Live dictation stays unchanged.", systemImage: "line.diagonal")
+                .font(KiviType.footnote).foregroundStyle(KiviTheme.ink.opacity(0.72))
+        }.transition(.opacity)
+    }
+
+    private var discardButton: some View {
+        Button("discard") { conversation.discardProposal(); composerFocused = true }.buttonStyle(KiviButton(.quiet))
+    }
+
+    @ViewBuilder private func previewActions(empty: Bool, emphasizeExample: Bool) -> some View {
+        if empty {
+            Button("retry") { conversation.preview() }.buttonStyle(KiviChipStyle(prominent: true)).disabled(!canPreview)
+        } else {
+            Button("save to styles") { conversation.apply() }
+                .buttonStyle(KiviChipStyle(prominent: !emphasizeExample)).disabled(!conversation.canApply)
         }
-        .animation(reduceMotion ? KiviMotion.reducedFade : KiviMotion.out(0.22), value: results.isEmpty)
+        Button("try my words") {
+            exampleDraft = ""; awaitingSample = true; composerFocused = false
+            exampleFocus = true; scrollRequest = UUID()
+        }.buttonStyle(KiviButton(emphasizeExample ? .primary : .quiet))
+        discardButton
     }
 
-    private func startOwnWords() {
-        awaitingSample = true; conversation.draft = ""; followingLatest = true; scrollRequest = UUID(); composerFocused = true
+    private func comparison(_ before: String, _ after: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(before).foregroundStyle(KiviTheme.ink.opacity(0.68))
+                .frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel("Before: " + before)
+            Image(systemName: "arrow.right").foregroundStyle(KiviTheme.green).accessibilityHidden(true)
+            Text(after).foregroundStyle(KiviTheme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel("After: " + after)
+        }.font(KiviType.callout).lineSpacing(3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 
-    private func quickReplies<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: KiviSpace.s8) { content() }
-            .padding(.leading, Self.avatarIndent).padding(.top, KiviSpace.s8)
+    private var exampleEditor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Try an example on this Mac").font(KiviType.bodyStrong)
+            KiviTalkComposer(text: $exampleDraft, focused: $exampleFocus, height: $exampleHeight, isExample: true, onSend: {})
+                .frame(height: exampleHeight).padding(10).background(Self.bubbleGrey, in: RoundedRectangle(cornerRadius: 12))
+            if exampleDraft.count > 1800 { Text("\(exampleDraft.count)/2000").font(KiviType.caption) }
+            HStack {
+                Button("preview") {
+                    conversation.sample = exampleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    finishExample(); conversation.preview()
+                }.buttonStyle(KiviChipStyle(prominent: true))
+                    .disabled(exampleDraft.count > 2000 || exampleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("cancel") { finishExample() }.buttonStyle(KiviButton(.quiet))
+            }
+        }
+    }
+
+    private func finishExample() {
+        awaitingSample = false; exampleFocus = false; composerFocused = true; scrollRequest = UUID()
     }
 
     private func userBubble(_ text: String, tail: Bool) -> some View {
         HStack {
-            Spacer(minLength: 160)
+            Spacer(minLength: 60)
             Text(text).font(KiviType.body).lineSpacing(3).foregroundStyle(Self.bubbleInk).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16).padding(.vertical, 10)
@@ -652,40 +788,9 @@ struct KiviTalkPage: View {
         }
     }
 
-    /// An example inside Kivi's turn, set off like a quoted message: what you'd say, or what the app gets.
-    private func quoteBubble(_ text: String, result: Bool, label: String? = nil, tail: Bool = false) -> some View {
-        kiviRow(avatar: tail) {
-            VStack(alignment: .leading, spacing: KiviSpace.s4) {
-                if let label { Text(label).font(KiviType.captionStrong).foregroundStyle(KiviTheme.muted) }
-                Text(text).font(KiviType.body).lineSpacing(3)
-                    .foregroundStyle(result ? KiviTheme.ink : KiviTheme.muted).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.leading, 16).padding(.trailing, 16).padding(.vertical, 10)
-            .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 1.5).fill(result ? KiviTheme.green : KiviTheme.muted.opacity(0.5)).frame(width: 3).padding(.vertical, 10).padding(.leading, 4)
-            }
-            .padding(.leading, KiviSpace.s4)
-            .background(Self.bubbleGrey, in: bubble(kivi: true, tail: tail))
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel((result ? "What the app gets: " : "Example: ") + text)
-        }
-    }
-
     private var canPreview: Bool {
         let text = conversation.sample.trimmingCharacters(in: .whitespacesAndNewlines)
         return !conversation.busy && !conversation.listening && !conversation.transcribing && !text.isEmpty && text.count <= 2000 && conversation.proposalIsCurrent
-    }
-
-    /// True once every app's example came back the same as what you said.
-    private func previewUnchanged(_ proposal: KiviTalkProposal) -> Bool {
-        let results = previewGroups(proposal)
-        return !results.isEmpty && results.allSatisfy { Self.unchanged($0.text, conversation.sample) }
-    }
-
-    static func unchanged(_ result: String, _ source: String) -> Bool {
-        let clean = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: .punctuationCharacters) }
-        return clean(result) == clean(source)
     }
 
     static func appList(_ apps: [String]) -> String {
@@ -928,7 +1033,7 @@ struct KiviPointerTracker: NSViewRepresentable {
 }
 
 extension View {
-    /// The kivi bird flies between the chat and "what kivi does for you" by sharing one identity in `space`.
+    /// The kivi bird flies between the chat and "your preferences" by sharing one identity in `space`.
     @ViewBuilder func kiviBirdHandoff(_ space: Namespace.ID?, enabled: Bool = true) -> some View {
         if let space, enabled { matchedGeometryEffect(id: "kivi-bird", in: space) } else { self }
     }

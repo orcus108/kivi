@@ -125,91 +125,29 @@ struct PremiumSettingsWindowFactories {
 
 @MainActor
 final class PremiumSettingsWindowManager: PremiumSettingsWindowPresenting {
-    typealias WindowFactory = @MainActor (NSRect, NSWindow.StyleMask) -> NSWindow
-
     static let shared = PremiumSettingsWindowManager(factories: .live)
-
     private let factories: PremiumSettingsWindowFactories
-    private let windowFactory: WindowFactory
-    private let activationHandler: @MainActor () -> Void
-    private var windows: [PremiumSettingsDestination: NSWindow] = [:]
-    private var delegates: [PremiumSettingsDestination: PremiumSettingsWindowDelegate] = [:]
+    private let navigation: KiviNavigation
 
-    init(
-        factories: PremiumSettingsWindowFactories,
-        windowFactory: @escaping WindowFactory = { contentRect, styleMask in
-            NSWindow(
-                contentRect: contentRect,
-                styleMask: styleMask,
-                backing: .buffered,
-                defer: false
-            )
-        },
-        activationHandler: @escaping @MainActor () -> Void = {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-    ) {
+    init(factories: PremiumSettingsWindowFactories, navigation: KiviNavigation = .shared) {
         self.factories = factories
-        self.windowFactory = windowFactory
-        self.activationHandler = activationHandler
+        self.navigation = navigation
     }
 
     func present(_ destination: PremiumSettingsDestination) {
-        if let window = windows[destination] {
-            window.makeKeyAndOrderFront(nil)
-            activationHandler()
-            return
-        }
-
+        let route = KiviNavigation.Destination.premium(destination.rawValue)
+        if navigation.returnTo(route) { return }
         let definition = factories.makeDefinition(for: destination)
-        let contentRect = NSRect(origin: .zero, size: definition.preferredSize)
-        let styleMask: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-        let window = windowFactory(contentRect, styleMask)
-        let hostingView = NSHostingView(
-            rootView: PremiumSettingsWindowContent(
-                accessibilityIdentifier: definition.accessibilityIdentifier,
-                content: definition.content
-            )
-        )
-        hostingView.sizingOptions = []
-
-        window.title = definition.title
-        window.identifier = NSUserInterfaceItemIdentifier(definition.accessibilityIdentifier)
-        window.contentMinSize = definition.minimumSize
-        window.isReleasedWhenClosed = false
-        window.tabbingMode = .disallowed
-        window.contentView = hostingView
-
-        let autosaveName = "premium-settings.\(destination.rawValue)"
-        if !window.setFrameUsingName(autosaveName) {
-            window.center()
+        navigation.push(route, definition.title) {
+            PremiumSettingsWindowContent(accessibilityIdentifier: definition.accessibilityIdentifier,
+                                         content: definition.content)
         }
-        window.setFrameAutosaveName(autosaveName)
-
-        let delegate = PremiumSettingsWindowDelegate(destination: destination) { [weak self] destination in
-            self?.windows[destination] = nil
-            self?.delegates[destination] = nil
-        }
-        delegates[destination] = delegate
-        windows[destination] = window
-        window.delegate = delegate
-        window.makeKeyAndOrderFront(nil)
-        activationHandler()
     }
 
     func closeAll() {
-        let openWindows = Array(windows.values)
-        for window in openWindows {
-            window.close()
+        for entry in navigation.path {
+            if case .premium = entry.destination { navigation.remove(entry.destination) }
         }
-        windows.removeAll()
-        delegates.removeAll()
-    }
-
-    func managedWindow(
-        for destination: PremiumSettingsDestination
-    ) -> NSWindow? {
-        windows[destination]
     }
 }
 
@@ -226,24 +164,6 @@ private struct PremiumSettingsWindowContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier(accessibilityIdentifier)
-    }
-}
-
-@MainActor
-private final class PremiumSettingsWindowDelegate: NSObject, NSWindowDelegate {
-    private let destination: PremiumSettingsDestination
-    private let onClose: @MainActor (PremiumSettingsDestination) -> Void
-
-    init(
-        destination: PremiumSettingsDestination,
-        onClose: @escaping @MainActor (PremiumSettingsDestination) -> Void
-    ) {
-        self.destination = destination
-        self.onClose = onClose
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        onClose(destination)
     }
 }
 

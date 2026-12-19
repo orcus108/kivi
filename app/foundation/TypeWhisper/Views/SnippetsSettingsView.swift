@@ -45,17 +45,17 @@ struct SnippetsSettingsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sheet(isPresented: $viewModel.isEditing) {
+        .kiviInline(isPresented: $viewModel.isEditing) {
             SnippetEditorSheet(viewModel: viewModel)
         }
-        .sheet(isPresented: $isAppImportPresented) {
+        .kiviInline(isPresented: $isAppImportPresented) {
             AppVocabularyImportSheet(destination: .snippets)
         }
-        .alert(String(localized: "Error"), isPresented: Binding(
+        .kiviConfirmation(String(localized: "Error"), isPresented: Binding(
             get: { viewModel.error != nil },
             set: { if !$0 { viewModel.clearError() } }
         )) {
-            Button(String(localized: "OK")) { viewModel.clearError() }
+            Button(String(localized: "OK"), role: .cancel) { viewModel.clearError() }
         } message: {
             Text(viewModel.error ?? "")
         }
@@ -157,7 +157,7 @@ private struct SnippetCardView: View {
 
 private struct SnippetEditorSheet: View {
     @ObservedObject var viewModel: SnippetsViewModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.kiviDismiss) private var dismiss
     @FocusState private var focusedField: Field?
 
     enum Field {

@@ -762,7 +762,7 @@ final class PluginRegistryServiceTests: XCTestCase {
         pluginManager.loadedPlugins = [loadedPlugin]
 
         PluginSettingsWindowManager.shared.present(loadedPlugin)
-        XCTAssertNotNil(PluginSettingsWindowManager.shared.managedWindow(for: pluginId))
+        XCTAssertTrue(KiviNavigation.shared.path.contains { $0.destination == .plugin(pluginId) })
         defer { PluginSettingsWindowManager.shared.closeWindow(for: pluginId) }
 
         let service = PluginRegistryService(
@@ -787,7 +787,7 @@ final class PluginRegistryServiceTests: XCTestCase {
         XCTAssertTrue(service.availableUpdatePlugins().isEmpty)
         XCTAssertTrue(pluginManager.loadedPlugins.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: bundleURL.path))
-        XCTAssertNil(PluginSettingsWindowManager.shared.managedWindow(for: pluginId))
+        XCTAssertFalse(KiviNavigation.shared.path.contains { $0.destination == .plugin(pluginId) })
 
         var installerWasCalled = false
         let result = await service.updateAllAvailablePlugins { _ in

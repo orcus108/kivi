@@ -240,7 +240,7 @@ struct PremiumAccessSettingsView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
-        .alert(
+        .kiviConfirmation(
             String(localized: "premium.window.access.deleteConfirmationTitle"),
             isPresented: $confirmingAccountDeletion
         ) {

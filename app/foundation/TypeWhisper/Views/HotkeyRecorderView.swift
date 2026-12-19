@@ -54,7 +54,7 @@ struct HotkeyRecorderView: View {
             }
         }
         .onDisappear { if isRecording { cancelRecording() } }
-        .sheet(isPresented: $showVisualKeyboard) {
+        .kiviInline(isPresented: $showVisualKeyboard) {
             VisualShortcutKeyboardView(
                 editingHotkey: hotkey,
                 existingAssignmentDescription: visualKeyboardExistingAssignment ?? Self.globalSlotAssignmentDescription(for:),
@@ -244,6 +244,7 @@ struct HotkeyRecorderView: View {
         case .pasteLastTranscription: return String(localized: "Paste last transcription shortcut")
         case .recorderToggle: return String(localized: "recorder.shortcut.title")
         case .undoLastDictation: return localizedAppText("Undo Last Dictation", de: "Letztes Diktat rückgängig")
+        case .kiviEdit: return "Edit with Kivi"
         case .restoreRawTranscript: return localizedAppText("Restore Raw Transcript", de: "Rohtext wiederherstellen")
         }
     }

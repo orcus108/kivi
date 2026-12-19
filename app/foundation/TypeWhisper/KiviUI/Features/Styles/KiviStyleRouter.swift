@@ -106,3 +106,14 @@ extension KiviStyleConfiguration {
     }
     mutating func reset(_ app: String) { overrides.removeValue(forKey: app); enabled.remove("app:" + app) }
 }
+
+extension KiviStyleConfiguration {
+    mutating func applyDraft(_ style: WritingStyle, app: String?) {
+        if let app {
+            self.assign(app, to: style.id)
+            if style.rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (style.usesGroupTone == true || self.group(for: app)?.mode == style.mode) {
+                self.reset(app)
+            } else { self.overrides[app] = style; self.enabled.insert("app:" + app) }
+        } else { self.upsert(style); self.enabled.insert(style.id) }
+    }
+}

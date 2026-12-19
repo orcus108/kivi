@@ -101,7 +101,7 @@ struct GeneralSettingsView: View {
             .padding(.bottom, SettingsLayoutMetrics.pagePadding)
         }
         .frame(minWidth: 500, minHeight: 300)
-        .alert(String(localized: "Restart Required"), isPresented: $showRestartAlert) {
+        .kiviConfirmation(String(localized: "Restart Required"), isPresented: $showRestartAlert) {
             Button(String(localized: "Restart Now")) {
                 ApplicationRelauncher.relaunch()
             }
@@ -218,30 +218,5 @@ struct CorrectionLearningReviewView: View {
             }
         }
         .padding(16)
-    }
-}
-
-@MainActor
-final class CorrectionLearningPanel: NSPanel {
-    init(service: TargetAppCorrectionLearningService) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 420, height: 180),
-                   styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        title = "Intent · Spelling correction"
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        contentView = NSHostingView(rootView: CorrectionLearningReviewView(service: service))
-    }
-
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-
-    func showReview() {
-        if let screen = NSScreen.main {
-            let frame = screen.visibleFrame
-            setFrameOrigin(NSPoint(x: frame.maxX - self.frame.width - 24, y: frame.minY + 40))
-        }
-        orderFrontRegardless()
     }
 }

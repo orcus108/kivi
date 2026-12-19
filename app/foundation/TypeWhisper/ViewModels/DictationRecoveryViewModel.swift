@@ -42,6 +42,14 @@ final class DictationRecoveryViewModel: ObservableObject {
         var id: String { url.path }
         var fileName: String { url.lastPathComponent }
 
+        var friendlyError: String? {
+            guard let errorMessage else { return nil }
+            if errorMessage == localizedAppText("No speech recognized", de: "Keine Sprache erkannt") {
+                return "Kivi couldn’t hear any words. Listen to check this is the right recording."
+            }
+            return "Kivi couldn’t get the text. Your recording is still here. Try again or choose another service."
+        }
+
         var isProcessing: Bool {
             state == .loading || state == .transcribing
         }
@@ -187,6 +195,11 @@ final class DictationRecoveryViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        modelManager.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+
         licenseService?.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -195,6 +208,24 @@ final class DictationRecoveryViewModel: ObservableObject {
             .store(in: &cancellables)
 
         reconcileSelectionWithAvailablePlugins()
+    }
+
+    /// Never use a disk name as a label, including when a file is unavailable.
+    func friendlyName(for recording: RecoveryItem) -> String {
+        let position = recoveries.firstIndex { $0.id == recording.id }.map { $0 + 1 }
+        let date = try? recording.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        return Self.recordingLabel(date: date, number: recoveries.count > 1 ? position : nil)
+    }
+
+    static func recordingLabel(date: Date?, number: Int?) -> String {
+        let name = number.map { "recording " + String($0) } ?? "your recording"
+        guard let date else { return name }
+        let formatter = DateFormatter()
+        formatter.doesRelativeDateFormatting = true
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        let time = formatter.string(from: date)
+        return number == nil ? time : name + " · " + time
     }
 
     var hasRecovery: Bool {
@@ -332,9 +363,16 @@ final class DictationRecoveryViewModel: ObservableObject {
         )
     }
 
-    func transcribe() {
+    func transcribe(expectedProvider: String? = nil) {
         guard canTranscribe, let recovery = selectedRecovery else { return }
 
+        // The current dictation engine can change while the audio is loading.
+        // Keep this retry on the provider the user saw when they clicked.
+        let provider = selectedEngine ?? modelManager.selectedProviderId
+        if let expectedProvider, expectedProvider != provider { return }
+        let model = selectedModel
+        let language = languageSelection
+        let task = selectedTask
         let recoveryID = recovery.id
         let url = recovery.url
         updateRecovery(id: recoveryID) { item in
@@ -350,10 +388,10 @@ final class DictationRecoveryViewModel: ObservableObject {
                 }
                 let result = try await transcriptionRunner(
                     samples,
-                    languageSelection,
-                    selectedTask,
-                    selectedEngine,
-                    selectedModel
+                    language,
+                    task,
+                    provider,
+                    model
                 )
 
                 let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -372,7 +410,7 @@ final class DictationRecoveryViewModel: ObservableObject {
                     appBundleIdentifier: Bundle.main.bundleIdentifier,
                     appName: localizedAppText("Dictation Recovery", de: "Dictation-Recovery"),
                     engineUsed: result.engineUsed,
-                    modelUsed: historyModelDisplayName(result: result)
+                    modelUsed: historyModelDisplayName(result: result, selectedEngine: provider, selectedModel: model)
                 )
 
                 let historyID = UUID()
@@ -384,9 +422,9 @@ final class DictationRecoveryViewModel: ObservableObject {
                     appName: localizedAppText("Dictation Recovery", de: "Dictation-Recovery"),
                     appBundleIdentifier: Bundle.main.bundleIdentifier,
                     durationSeconds: result.duration,
-                    language: result.detectedLanguage ?? languageSelection.requestedLanguage,
+                    language: result.detectedLanguage ?? language.requestedLanguage,
                     engineUsed: result.engineUsed,
-                    modelUsed: historyModelDisplayName(result: result),
+                    modelUsed: historyModelDisplayName(result: result, selectedEngine: provider, selectedModel: model),
                     audioSamples: historyAudioSamples,
                     pipelineSteps: [localizedAppText("Recovered recording", de: "Wiederhergestellte Aufnahme")]
                 )
@@ -452,7 +490,7 @@ final class DictationRecoveryViewModel: ObservableObject {
         update(&recoveries[index])
     }
 
-    private func historyModelDisplayName(result: TranscriptionResult) -> String {
+    private func historyModelDisplayName(result: TranscriptionResult, selectedEngine: String?, selectedModel: String?) -> String {
         guard PluginManager.shared != nil else {
             return selectedModel ?? selectedEngine ?? result.engineUsed
         }
@@ -469,8 +507,7 @@ final class DictationRecoveryViewModel: ObservableObject {
         }
 
         guard let engine = resolvedEngine else { return false }
-        guard modelManager.canUseForTranscription(engine) else { return false }
-        return engine.isConfigured
+        return modelManager.canPrepareForTranscription(engine)
     }
 
     private func reconcileSelectionWithAvailablePlugins() {

@@ -95,6 +95,7 @@ struct MinimalIndicatorView: View {
             message: actionFeedbackMessage,
             actionTitle: presentation.actionFeedbackActionTitle,
             kiviNoSpeech: viewModel.isNoSpeechFeedback,
+            showMicSettings: viewModel.showMicSettings,
             kiviInsertionRecovery: viewModel.isInsertionRecoveryFeedback
         )
     }
@@ -189,7 +190,7 @@ struct MinimalIndicatorView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if viewModel.isInsertionRecoveryFeedback, actionFeedbackMessage != nil {
+        if viewModel.isInsertionRecoveryFeedback, !viewModel.isNoSpeechFeedback, actionFeedbackMessage != nil {
             KiviInsertionRecoveryNotice(shortcut: viewModel.insertionRecoveryShortcut,
                                         copy: { viewModel.performActionFeedbackAction() })
                 .padding(.horizontal, 28).padding(.vertical, 14)
@@ -199,12 +200,13 @@ struct MinimalIndicatorView: View {
                 .frame(width: actionFeedbackBody.width, height: actionFeedbackBody.height)
                 .onHover { viewModel.setActionFeedbackHovered($0) }
         } else if viewModel.isNoSpeechFeedback, actionFeedbackMessage != nil {
-            KiviNoSpeechNotice(state: viewModel.noSpeechRetryState, retry: { viewModel.retryNoSpeechRecording() })
-                .padding(.horizontal, 20).padding(.vertical, 20)
-                .frame(width: 300, height: 110)
-                .background(KiviTheme.background, in: RoundedRectangle(cornerRadius: 28))
-                .scaleEffect(0.75)
+            KiviNoSpeechNotice(model: viewModel)
+                .padding(.horizontal, 14)
                 .frame(width: actionFeedbackBody.width, height: actionFeedbackBody.height)
+                .environment(\.colorScheme, .dark)
+                .background(Color(white: 0.095), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.14)))
+                .shadow(color: shadowColor, radius: 10, y: 4)
                 .onHover { viewModel.setActionFeedbackHovered($0) }
         } else {
             contentBody
