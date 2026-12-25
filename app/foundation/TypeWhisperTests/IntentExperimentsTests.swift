@@ -49,6 +49,8 @@ final class IntentExperimentsTests: XCTestCase {
         XCTAssertTrue(IntentTextPipeline.preservesSpellings(before: "Rohanathan", after: "someone", terms: ["Rohan"]))
         XCTAssertTrue(IntentTextPipeline.preservesSpellings(before: "Meet Rohaan, sorry, Rohaan.", after: "Meet Rohaan.", terms: ["Rohaan"]))
         XCTAssertFalse(IntentTextPipeline.preservesSpellings(before: "Use C++ now.", after: "Use C now.", terms: ["C++"]))
+        // Same letters, different encoding: the preferred spelling was not kept exactly.
+        XCTAssertFalse(IntentTextPipeline.preservesSpellings(before: "Caf\u{E9}", after: "Cafe\u{301}", terms: ["Caf\u{E9}"]))
     }
 
     func testDestinationMatchingAndManualOverride() throws {
