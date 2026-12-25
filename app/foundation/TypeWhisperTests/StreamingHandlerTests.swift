@@ -521,6 +521,23 @@ final class StreamingHandlerTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Waits for a signal instead of a fixed delay, and fails if it never arrives.
+    private func waitUntil(
+        timeout: Duration = .seconds(5),
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Condition was not met within \(timeout)", file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     func testMeteredBatchPluginStillUsesIntermediatePreviewCalls() async throws {
         let appSupportDirectory = try TestSupport.makeTemporaryDirectory()
         defer { TestSupport.remove(appSupportDirectory) }
@@ -551,7 +568,8 @@ final class StreamingHandlerTests: XCTestCase {
             bufferProvider: { Array(repeating: 0.5, count: 16_000) },
             recentBufferProvider: { _ in Array(repeating: 0.5, count: 16_000) },
             bufferDeltaProvider: { _ in ([], 0) },
-            bufferedDurationProvider: { 1.0 }
+            bufferedDurationProvider: { 1.0 },
+            fallbackPollInterval: .milliseconds(500)
         )
 
         handler.start(
@@ -565,7 +583,7 @@ final class StreamingHandlerTests: XCTestCase {
             stateCheck: { true }
         )
 
-        try await Task.sleep(for: .milliseconds(3400))
+        try await waitUntil { plugin.transcribeCallCount >= 1 }
         handler.stop()
 
         XCTAssertEqual(plugin.transcribeCallCount, 1)
@@ -704,7 +722,8 @@ final class StreamingHandlerTests: XCTestCase {
             },
             recentBufferProvider: { _ in Array(repeating: 0.5, count: 16_000) },
             bufferDeltaProvider: { _ in ([], 0) },
-            bufferedDurationProvider: { 10.0 }
+            bufferedDurationProvider: { 10.0 },
+            fallbackPollInterval: .milliseconds(500)
         )
 
         handler.start(
@@ -718,7 +737,7 @@ final class StreamingHandlerTests: XCTestCase {
             stateCheck: { true }
         )
 
-        try await Task.sleep(for: .milliseconds(3400))
+        try await waitUntil { plugin.transcribeCallCount >= 1 }
         handler.stop()
 
         XCTAssertEqual(plugin.transcribeCallCount, 1)
@@ -764,7 +783,8 @@ final class StreamingHandlerTests: XCTestCase {
                 return Array(repeating: 0.5, count: 16_000)
             },
             bufferDeltaProvider: { _ in ([], 0) },
-            bufferedDurationProvider: { 10.0 }
+            bufferedDurationProvider: { 10.0 },
+            fallbackPollInterval: .milliseconds(500)
         )
 
         handler.start(
@@ -778,7 +798,7 @@ final class StreamingHandlerTests: XCTestCase {
             stateCheck: { true }
         )
 
-        try await Task.sleep(for: .milliseconds(3400))
+        try await waitUntil { plugin.transcribeCallCount >= 1 }
         handler.stop()
 
         let finalRequestedWindow = requestedWindowLock.withLock { $0 }
@@ -812,6 +832,7 @@ final class StreamingHandlerTests: XCTestCase {
         modelManager.selectProvider(plugin.providerId)
 
         let updatesLock = OSAllocatedUnfairLock(initialState: [String]())
+        let pollCount = OSAllocatedUnfairLock(initialState: 0)
         let handler = StreamingHandler(
             modelManager: modelManager,
             bufferProvider: {
@@ -819,11 +840,13 @@ final class StreamingHandlerTests: XCTestCase {
                 return []
             },
             recentBufferProvider: { _ in
-                Array(repeating: Float(0.2), count: 16_000)
+                pollCount.withLock { $0 += 1 }
+                return Array(repeating: Float(0.2), count: 16_000)
                     + Array(repeating: Float(0.0001), count: 40_000)
             },
             bufferDeltaProvider: { _ in ([], 0) },
-            bufferedDurationProvider: { 3.5 }
+            bufferedDurationProvider: { 3.5 },
+            fallbackPollInterval: .milliseconds(300)
         )
         handler.onPartialTextUpdate = { text in
             updatesLock.withLock { $0.append(text) }
@@ -840,7 +863,7 @@ final class StreamingHandlerTests: XCTestCase {
             stateCheck: { true }
         )
 
-        try await Task.sleep(for: .milliseconds(3400))
+        try await waitUntil { pollCount.withLock { $0 } >= 2 }
         handler.stop()
 
         XCTAssertEqual(plugin.transcribeCallCount, 0)
@@ -1265,7 +1288,8 @@ final class StreamingHandlerTests: XCTestCase {
             },
             recentBufferProvider: { _ in Array(repeating: 0.5, count: 16_000) },
             bufferDeltaProvider: { _ in ([], 0) },
-            bufferedDurationProvider: { 10.0 }
+            bufferedDurationProvider: { 10.0 },
+            fallbackPollInterval: .milliseconds(300)
         )
 
         handler.start(
@@ -1279,7 +1303,7 @@ final class StreamingHandlerTests: XCTestCase {
             stateCheck: { true }
         )
 
-        try await Task.sleep(for: .milliseconds(3400))
+        try await Task.sleep(for: .milliseconds(900))
         let liveResult = await handler.finish()
         let finalResult = try await modelManager.transcribe(
             audioSamples: Array(repeating: 0.5, count: 16_000),
@@ -2072,7 +2096,8 @@ final class StreamingHandlerTests: XCTestCase {
             bufferProvider: { Array(repeating: 0.5, count: 160_000) },
             recentBufferProvider: { _ in Array(repeating: 0.5, count: 160_000) },
             bufferDeltaProvider: { _ in ([], 0) },
-            bufferedDurationProvider: { 10.0 }
+            bufferedDurationProvider: { 10.0 },
+            fallbackPollInterval: .milliseconds(300)
         )
 
         handler.start(
@@ -2087,7 +2112,7 @@ final class StreamingHandlerTests: XCTestCase {
             stateCheck: { true }
         )
 
-        try await Task.sleep(for: .milliseconds(3400))
+        try await Task.sleep(for: .milliseconds(900))
         let result = await handler.finish()
 
         XCTAssertNil(result)

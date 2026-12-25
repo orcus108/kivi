@@ -17262,6 +17262,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
     @MainActor
     func testRecoveryStopsReleasedWorkflowMouseBinding() async throws {
         let service = HotkeyService()
+        service.toggleThreshold = 0.1
         service.accessibilityTrustedProvider = { false }
         defer { service.suspendMonitoring() }
         let workflowId = UUID()
@@ -17271,7 +17272,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
         var stopCount = 0
         service.onDictationStop = { stopCount += 1 }
         XCTAssertTrue(service.processEventForTesting(try makeOtherMouseEvent(buttonNumber: 3, isDown: true), source: .monitor))
-        try await Task.sleep(nanoseconds: 1_100_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         service.resyncHotkeyStateAfterEventTapRecoveryForTesting()
         service.recoverReleasedActiveHotkeyAfterEventTapDisableForTesting()
         XCTAssertEqual(stopCount, 0)
@@ -17374,6 +17375,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
     @MainActor
     func testRecoveryUsesTheWorkflowBindingThatStartedDictation() async throws {
         let service = HotkeyService()
+        service.toggleThreshold = 0.1
         service.accessibilityTrustedProvider = { false }
         defer { service.suspendMonitoring() }
         let workflowId = UUID()
@@ -17386,7 +17388,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
         var stopCount = 0
         service.onDictationStop = { stopCount += 1 }
         XCTAssertTrue(service.processEventForTesting(try makeKeyboardEvent(keyCode: 0x31, keyDown: true), source: .monitor))
-        try await Task.sleep(nanoseconds: 1_100_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         service.resyncHotkeyStateAfterEventTapRecoveryForTesting()
         service.recoverReleasedActiveHotkeyAfterEventTapDisableForTesting()
         XCTAssertEqual(stopCount, 0, "An unpressed alternate binding must not stop the held initiating binding")
@@ -17460,6 +17462,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
         for sideSpecific in [false, true] {
             for workflow in [false, true] {
                 let service = HotkeyService()
+                service.toggleThreshold = 0.1
                 service.accessibilityTrustedProvider = { false }
                 defer { service.suspendMonitoring() }
                 let hotkey = try sideSpecific ? rightCommandRightOptionComboHotkey() : commandOptionComboHotkey()
@@ -17475,7 +17478,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
                 service.onDictationStart = { _ in starts += 1 }
                 service.onDictationStop = { stops += 1 }
                 XCTAssertTrue(service.processEventForTesting(try makeFlagsChangedEvent(keyCode: 0x3D, modifierFlags: physicalFlags), source: .monitor))
-                if workflow { try await Task.sleep(nanoseconds: 1_100_000_000) }
+                if workflow { try await Task.sleep(for: .milliseconds(150)) }
                 physicalFlags = flags(generic: [.command], deviceKeyCodes: [0x36])
                 service.resyncHotkeyStateAfterEventTapRecoveryForTesting()
                 service.recoverReleasedActiveHotkeyAfterEventTapDisableForTesting()
@@ -17663,6 +17666,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
     @MainActor
     func testRecoveryStopsWorkflowAfterLostRelease() async throws {
         let service = HotkeyService()
+        service.toggleThreshold = 0.1
         service.accessibilityTrustedProvider = { false }
         defer { service.suspendMonitoring() }
         let workflowId = UUID()
@@ -17672,7 +17676,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
         service.onDictationStop = { stopCount += 1 }
         XCTAssertTrue(service.processEventForTesting(try makeKeyboardEvent(keyCode: 0x31, keyDown: true), source: .monitor))
         XCTAssertEqual(service.activeWorkflowId, workflowId)
-        try await Task.sleep(nanoseconds: 1_100_000_000)
+        try await Task.sleep(for: .milliseconds(150))
         service.resyncHotkeyStateAfterEventTapRecoveryForTesting()
         service.recoverReleasedActiveHotkeyAfterEventTapDisableForTesting()
         XCTAssertEqual(stopCount, 1)
@@ -18828,6 +18832,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
     @MainActor
     func testMonitorFallbackStartsHybridLongPressAndStopsAfterRelease() async throws {
         let service = HotkeyService()
+        service.toggleThreshold = 0.1
         service.suspendMonitoring()
 
         service.setHotkeyForTesting(fnHotkey(), for: .hybrid)
@@ -18843,7 +18848,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
         XCTAssertTrue(service.processEventForTesting(keyDown, source: .monitor))
         XCTAssertEqual(startCount, 1)
 
-        try await Task.sleep(nanoseconds: 1_150_000_000)
+        try await Task.sleep(for: .milliseconds(150))
 
         XCTAssertTrue(service.processEventForTesting(keyUp, source: .monitor))
         XCTAssertEqual(stopCount, 1)
@@ -19037,6 +19042,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
     @MainActor
     func testHybridModifierLongHoldStopsAfterRelease() async throws {
         let service = HotkeyService()
+        service.toggleThreshold = 0.1
         service.suspendMonitoring()
         service.hybridModifierHoldActivationDelay = 0.02
 
@@ -19063,7 +19069,7 @@ final class HotkeyServiceCompatibilityTests: XCTestCase {
         XCTAssertEqual(stopCount, 0)
         XCTAssertEqual(service.currentMode, .pushToTalk)
 
-        try await Task.sleep(for: .milliseconds(1_050))
+        try await Task.sleep(for: .milliseconds(150))
 
         currentFlags = []
         XCTAssertTrue(service.processEventForTesting(keyUp, source: .monitor))

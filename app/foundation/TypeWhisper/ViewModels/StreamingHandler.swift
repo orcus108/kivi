@@ -21,7 +21,7 @@ final class StreamingHandler: @unchecked Sendable {
     }
 
     private static let liveSessionPollInterval: Duration = .milliseconds(350)
-    private static let fallbackPollInterval: Duration = .seconds(3)
+    static let defaultFallbackPollInterval: Duration = .seconds(3)
     private static let fallbackPreviewWindowDuration: TimeInterval = 10
     private static let livePreviewSampleRate: Double = 16_000
     private static let livePreviewAnalysisFrameDuration: TimeInterval = 0.1
@@ -78,6 +78,7 @@ final class StreamingHandler: @unchecked Sendable {
     private let recentBufferProvider: (TimeInterval) -> [Float]
     private let bufferDeltaProvider: (Int) -> (samples: [Float], nextOffset: Int)
     private let bufferedDurationProvider: () -> Double
+    private let fallbackPollInterval: Duration
 
     var onPartialTextUpdate: ((String) -> Void)?
     var onStreamingStateChange: ((Bool) -> Void)?
@@ -87,13 +88,15 @@ final class StreamingHandler: @unchecked Sendable {
         bufferProvider: @escaping () -> [Float],
         recentBufferProvider: @escaping (TimeInterval) -> [Float],
         bufferDeltaProvider: @escaping (Int) -> (samples: [Float], nextOffset: Int),
-        bufferedDurationProvider: @escaping () -> Double
+        bufferedDurationProvider: @escaping () -> Double,
+        fallbackPollInterval: Duration = StreamingHandler.defaultFallbackPollInterval
     ) {
         self.modelManager = modelManager
         self.bufferProvider = bufferProvider
         self.recentBufferProvider = recentBufferProvider
         self.bufferDeltaProvider = bufferDeltaProvider
         self.bufferedDurationProvider = bufferedDurationProvider
+        self.fallbackPollInterval = fallbackPollInterval
     }
 
     @MainActor
@@ -420,7 +423,7 @@ final class StreamingHandler: @unchecked Sendable {
         normalizeNumbers: Bool?,
         stateCheck: @escaping @MainActor @Sendable () -> Bool
     ) async {
-        try? await Task.sleep(for: Self.fallbackPollInterval)
+        try? await Task.sleep(for: fallbackPollInterval)
 
         while !Task.isCancelled {
             guard await stateCheck() else { break }
@@ -453,7 +456,7 @@ final class StreamingHandler: @unchecked Sendable {
                 }
             }
 
-            try? await Task.sleep(for: Self.fallbackPollInterval)
+            try? await Task.sleep(for: fallbackPollInterval)
         }
     }
 
