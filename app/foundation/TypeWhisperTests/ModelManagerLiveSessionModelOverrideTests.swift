@@ -7,7 +7,7 @@ import TypeWhisperPluginSDK
 @MainActor
 final class ModelManagerLiveSessionModelOverrideTests: XCTestCase {
     override func tearDown() {
-        PluginManager.shared = nil
+        TestSupport.resetPluginManager()
         super.tearDown()
     }
 

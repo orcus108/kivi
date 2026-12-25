@@ -14,7 +14,7 @@ import TypeWhisperPluginSDK
 @MainActor
 final class ModelManagerRestoreAfterAutoUnloadTests: XCTestCase {
     override func tearDown() {
-        PluginManager.shared = nil
+        TestSupport.resetPluginManager()
         super.tearDown()
     }
 

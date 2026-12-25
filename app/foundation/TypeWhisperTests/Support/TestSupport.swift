@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+@testable import TypeWhisper
 
 enum TestSupport {
     static let repoRoot: URL = URL(fileURLWithPath: #filePath)
@@ -21,6 +22,16 @@ enum TestSupport {
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+
+    /// Leaves an empty plugin manager behind. App screens rendered by later suites crash if it is nil.
+    static func resetPluginManager() {
+        // XCTest calls tearDown on the main thread.
+        MainActor.assumeIsolated {
+            PluginManager.shared = PluginManager(
+                appSupportDirectory: artifactsRoot.appendingPathComponent("no-plugins", isDirectory: true)
+            )
+        }
     }
 
     static func remove(_ directory: URL) {

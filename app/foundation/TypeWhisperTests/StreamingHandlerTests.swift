@@ -517,7 +517,7 @@ final class StreamingHandlerTests: XCTestCase {
     }
 
     override func tearDown() {
-        PluginManager.shared = nil
+        TestSupport.resetPluginManager()
         super.tearDown()
     }
 
@@ -1354,7 +1354,8 @@ final class StreamingHandlerTests: XCTestCase {
             },
             recentBufferProvider: { _ in Array(repeating: 0.5, count: 16_000) },
             bufferDeltaProvider: { _ in ([], 0) },
-            bufferedDurationProvider: { 1.0 }
+            bufferedDurationProvider: { 1.0 },
+            fallbackPollInterval: .milliseconds(300)
         )
         defer { handler.stop() }
 

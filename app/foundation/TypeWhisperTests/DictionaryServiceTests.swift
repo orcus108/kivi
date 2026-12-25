@@ -194,7 +194,7 @@ final class DictionaryServiceTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: UserDefaultsKeys.activatedTermPacks)
         UserDefaults.standard.removeObject(forKey: UserDefaultsKeys.activatedTermPackStates)
         UserDefaults.standard.removeObject(forKey: UserDefaultsKeys.selectedIndustryPreset)
-        PluginManager.shared = nil
+        TestSupport.resetPluginManager()
         super.tearDown()
     }
 
