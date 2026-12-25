@@ -92,8 +92,13 @@ enum IntentTextPipeline {
 
     // Exact preferred spellings already present must survive every cleanup pass.
     static func preservesSpellings(before: String, after: String, terms: [String]) -> Bool {
-        terms.allSatisfy { term in
-            guard !term.isEmpty else { return true }
+        // Compiling a regex per term is slow with a large dictionary, so skip it when it cannot
+        // matter. NSString compares code units like the regex does; Swift's == would treat a
+        // composed and a decomposed "é" as the same spelling.
+        let source = before as NSString
+        guard !source.isEqual(to: after) else { return true }
+        return terms.allSatisfy { term in
+            guard !term.isEmpty, source.range(of: term, options: .literal).location != NSNotFound else { return true }
             let pattern = #"(?<![\p{L}\p{N}_])"# + NSRegularExpression.escapedPattern(for: term) + #"(?![\p{L}\p{N}_])"#
             guard let expression = try? NSRegularExpression(pattern: pattern) else { return true }
             let original = expression.numberOfMatches(in: before, range: NSRange(before.startIndex..., in: before))
