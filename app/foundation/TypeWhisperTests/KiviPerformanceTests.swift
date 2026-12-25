@@ -123,6 +123,10 @@ enum KiviBenchClock {
 /// Repeatable benchmarks. Not part of the default selected suite: run with
 /// `zsh app/scripts/bench.sh`, which prints one `KIVI-BENCH` line per measurement.
 @MainActor final class KiviPerformanceBenchmarks: XCTestCase {
+    override func setUpWithError() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["KIVI_BENCH_RECORDS"] == nil, "Benchmarks assert nothing. Set KIVI_BENCH_RECORDS to run them.")
+    }
+
     private func report(_ name: String, _ value: (median: Double, min: Double), records: Int = 0) {
         print(String(format: "KIVI-BENCH %@ records=%d median_ms=%.3f min_ms=%.3f", name, records, value.median, value.min))
     }

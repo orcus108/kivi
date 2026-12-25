@@ -6,7 +6,7 @@ import TypeWhisperPluginSDK
 @MainActor
 final class ModelManagerAppleSpeechModelSelectionTests: XCTestCase {
     override func tearDown() {
-        PluginManager.shared = nil
+        TestSupport.resetPluginManager()
         super.tearDown()
     }
 
@@ -175,6 +175,11 @@ final class ModelManagerAppleSpeechModelSelectionTests: XCTestCase {
 
         let plugin = MockAppleSpeechTranscriptionPlugin(availableModels: [])
         let modelManager = installAppleSpeechPlugin(plugin, appSupportDirectory: appSupportDirectory)
+        modelManager.setPluginRestoreWaitConfigurationForTesting(
+            initialAttempts: 2,
+            busyAttempts: 2,
+            pollInterval: .milliseconds(1)
+        )
 
         do {
             _ = try await modelManager.transcribe(

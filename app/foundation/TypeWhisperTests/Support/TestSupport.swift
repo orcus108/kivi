@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+@testable import TypeWhisper
 
 enum TestSupport {
     static let repoRoot: URL = URL(fileURLWithPath: #filePath)
@@ -15,12 +16,22 @@ enum TestSupport {
 
     static func makeTemporaryDirectory(prefix: String = "TypeWhisperTests") throws -> URL {
         try ensureArtifactsDirectories()
-        cleanupStaleDirectories()
+        _ = cleanupStaleDirectoriesOnce
 
         let directory = artifactsRoot
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+
+    /// Leaves an empty plugin manager behind. App screens rendered by later suites crash if it is nil.
+    static func resetPluginManager() {
+        // XCTest calls tearDown on the main thread.
+        MainActor.assumeIsolated {
+            PluginManager.shared = PluginManager(
+                appSupportDirectory: artifactsRoot.appendingPathComponent("no-plugins", isDirectory: true)
+            )
+        }
     }
 
     static func remove(_ directory: URL) {
@@ -74,6 +85,9 @@ enum TestSupport {
             preferredLanguages: bundle.preferredLocalizations + Locale.preferredLanguages
         )
     }
+
+    /// Listing the deferred folder gets slower with every run, so do it once per test process.
+    private static let cleanupStaleDirectoriesOnce: Void = cleanupStaleDirectories()
 
     private static func cleanupStaleDirectories() {
         let cutoff = Date().addingTimeInterval(-staleDirectoryLifetime)
